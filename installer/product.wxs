@@ -1,0 +1,45 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- FasterSSH 每机器安装：Program Files\64 + 开始菜单快捷方式 + 标准卸载入口 -->
+  <Package Name="FasterSSH"
+           Manufacturer="FasterSSH"
+           Version="0.1.0"
+           Language="2052"
+           Codepage="936"
+           InstallerVersion="500"
+           Compressed="yes"
+           UpgradeCode="3f2a1c94-8b6d-4f0e-9a71-5c2b7e9d1042">
+
+    <MajorUpgrade DowngradeErrorMessage="已安装更新版本的 FasterSSH，无法继续安装这个旧版本。" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- ALLUSERS=1 由 WiX 依据 ProgramFiles64Folder 自动生成：全机安装，需要管理员权限 -->
+    <Property Id="ARPCOMMENTS" Value="纯 Rust 编写的 SSH 客户端：Tabby 的界面与交互，Rust 的启动速度与延迟。" />
+
+    <Feature Id="Main" Title="FasterSSH 主程序" Level="1" Display="expand" AllowAbsent="no">
+      <ComponentGroupRef Id="AppComponents" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="FasterSSH" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="APPMENUFOLDER" Name="FasterSSH" />
+    </StandardDirectory>
+  </Fragment>
+
+  <Fragment>
+    <ComponentGroup Id="AppComponents" Directory="INSTALLFOLDER">
+      <Component Id="FasterSSHExe" Guid="*">
+        <File Id="FasterSSH_exe" Source="..\portable\FasterSSH\FasterSSH.exe" KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut"
+                    Name="FasterSSH"
+                    Directory="APPMENUFOLDER"
+                    WorkingDirectory="INSTALLFOLDER"
+                    Advertise="no" />
+        </File>
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

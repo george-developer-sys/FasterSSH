@@ -1,0 +1,11 @@
+[package]
+name = "fasterssh-setup"
+version = "0.1.0"
+edition = "2021"
+description = "FasterSSH 安装向导启动器：内嵌 MSI，双击调用 Windows 安装程序"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+panic = "abort"

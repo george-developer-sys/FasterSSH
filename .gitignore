@@ -1,0 +1,33 @@
+# 构建产物
+/target
+source/target/
+installer/launcher/target/
+**/*.rs.bk
+
+# 打包出来的二进制与安装包：体积大且可以随时从源码重建，不进版本库
+# 需要发布时挂到 GitHub Releases 上
+*.exe
+*.msi
+*.wixpdb
+*.zip
+portable/
+
+# 本地截图：里面带着真实服务器地址，不入库
+shots/
+
+# 编辑器 / 系统噪声
+.idea/
+.vscode/
+*.swp
+Thumbs.db
+.DS_Store
+
+# 本地凭据与运行时数据（正常情况下在 %APPDATA%，这里只是兜底）
+config.toml
+*.log
+known_hosts
+secrets*
+
+# 本地工具产物
+.qoder-credits/
+.qoder*/
