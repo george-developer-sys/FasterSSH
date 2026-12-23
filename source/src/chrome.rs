@@ -770,7 +770,7 @@ pub fn tab_item(
     let btn = (h - 6.0).clamp(20.0, 30.0);
     let close_w = if closable { btn } else { 0.0 };
     let opt_w = if show_options { btn } else { 0.0 };
-    let lead = if index.is_some() { 38.0 } else { 22.0 };
+    let lead = if index.is_some() { 46.0 } else { 28.0 };
     let title_font = FontId::proportional(px * 0.92);
     let g = ui.painter().layout_no_wrap(title.to_string(), title_font.clone(), pal.text);
     let w = (g.size().x + lead + close_w + opt_w + 8.0).min(max_width);
@@ -804,8 +804,13 @@ pub fn tab_item(
     }
     focus_ring(p, r, s.r_pill(), s, focus);
     if sel > 0.01 {
-        // 选中轨：贴着胶囊下缘的一小段强调色
-        let bar = Rect::from_min_size(Pos2::new(r.center().x - 9.0 * sel, r.bottom() - 3.0), Vec2::new(18.0 * sel, 2.5));
+        // 参考实现的选中标签：强调色染底 + 左侧一条竖向强调轨，文字取强调色系。
+        // 之前是底部居中一小段横轨，视觉上和标签内容脱节。
+        let bar_h = r.height() - 12.0;
+        let bar = Rect::from_min_size(
+            Pos2::new(r.left() + 5.0, r.center().y - bar_h / 2.0),
+            Vec2::new(3.0, bar_h),
+        );
         p.rect_filled(bar, CornerRadius::same(2), pal.accent);
     }
     // Tabby 的 .progressbar：顶部 3px，不确定状态用动画滚动条
@@ -831,9 +836,9 @@ pub fn tab_item(
         let cb = Rect::from_min_size(Pos2::new(r.left() + 2.0, r.bottom() - 3.0), Vec2::new(r.width() - 4.0, 3.0));
         p.rect_filled(cb, CornerRadius::same(2), c);
     }
-    p.circle_filled(Pos2::new(r.left() + 10.0, r.center().y), 3.6, dot);
+    p.circle_filled(Pos2::new(r.left() + 15.0, r.center().y), 3.6, dot);
     let fg = mix(tab_fg, pal.text_strong, hover * 0.6);
-    let mut x = r.left() + 19.0;
+    let mut x = r.left() + 24.0;
     if let Some(i) = index {
         let num = p.layout_no_wrap(format!("{i}"), FontId::proportional(px * 0.78), mix(pal.text_faint, pal.text_dim, sel.max(hover)));
         let (nw, nh) = (num.size().x, num.size().y);

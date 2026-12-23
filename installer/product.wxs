@@ -1,5 +1,16 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <!-- FasterSSH 每机器安装：Program Files\64 + 开始菜单快捷方式 + 标准卸载入口 -->
+  <!--
+    FasterSSH 每机器安装（64 位）。
+
+    两个曾经导致第三方卸载器（Hibit Uninstaller 等）卸载失败的点，改动都记在这里：
+
+    1. Platform="x64" 必须显式声明。WiX v5 不写就按 32 位包打包，于是
+       ProgramFiles64Folder 把文件装进 64 位目录、ARP 注册却落到 WOW6432Node，
+       卸载器按 64 位视图找不到产品键，卸载自然失败。
+
+    2. ARP 元数据要齐全。缺 ARPINSTALLLOCATION / EstimatedSize / ARPPRODUCTICON 时，
+       控制面板显示 0 KB、无图标、定位不到安装目录，很多卸载工具会直接放弃接管。
+  -->
   <Package Name="FasterSSH"
            Manufacturer="FasterSSH"
            Version="0.1.0"
@@ -7,13 +18,39 @@
            Codepage="936"
            InstallerVersion="500"
            Compressed="yes"
+           Scope="perMachine"
            UpgradeCode="3f2a1c94-8b6d-4f0e-9a71-5c2b7e9d1042">
 
-    <MajorUpgrade DowngradeErrorMessage="已安装更新版本的 FasterSSH，无法继续安装这个旧版本。" />
+    <MajorUpgrade DowngradeErrorMessage="已安装更新版本的 FasterSSH，无法继续安装这个旧版本。"
+                  AllowSameVersionUpgrades="no" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
-    <!-- ALLUSERS=1 由 WiX 依据 ProgramFiles64Folder 自动生成：全机安装，需要管理员权限 -->
-    <Property Id="ARPCOMMENTS" Value="纯 Rust 编写的 SSH 客户端：Tabby 的界面与交互，Rust 的启动速度与延迟。" />
+    <!-- ============ 卸载/控制面板条目 ============ -->
+    <Icon Id="AppIcon.exe" SourceFile="res\fasterssh.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.exe" />
+    <!-- MSI 不支持在 Property 值里嵌套引用别的属性（WIX1077），
+         要用 SetProperty 在 CostFinalize 之后写进去 -->
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" Sequence="both" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/george-developer-sys/FasterSSH/issues" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/george-developer-sys/FasterSSH" />
+    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/george-developer-sys/FasterSSH/releases" />
+    <Property Id="ARPCONTACT" Value="https://github.com/george-developer-sys/FasterSSH/issues" />
+    <Property Id="ARPCOMMENTS"
+              Value="纯 Rust 编写的 Windows SSH 客户端：Tabby 的界面与交互，原生的启动速度与延迟。" />
+    <!-- 估算安装体积（KB）。换二进制后请同步这里的值，否则控制面板显示的体积是错的。 -->
+    <Property Id="EstimatedSize" Value="11600" />
+
+    <!-- 安装被中断时先询问再回滚，避免留下半装状态 -->
+    <Property Id="PromptRollback" Value="1" />
+
+    <!--
+      ============ 可指定的安装目录 ============
+      默认值由 Directory 表给出（ProgramFiles64Folder\FasterSSH\），这里**不要**再写同名
+      Property——MSI 不允许在属性值里嵌套引用另一个属性，会报 WIX1077。
+      msiexec 支持从命令行直接覆盖目录属性：
+          msiexec /i FasterSSH.msi INSTALLFOLDER="D:\Apps\FasterSSH\"
+      Setup.exe 的目录选择对话框就是走这条通道。
+    -->
 
     <Feature Id="Main" Title="FasterSSH 主程序" Level="1" Display="expand" AllowAbsent="no">
       <ComponentGroupRef Id="AppComponents" />
@@ -22,11 +59,13 @@
 
   <Fragment>
     <StandardDirectory Id="ProgramFiles64Folder">
+      <!-- INSTALLFOLDER 有同名 Property 兜底默认值，msiexec 命令行可直接覆盖 -->
       <Directory Id="INSTALLFOLDER" Name="FasterSSH" />
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="APPMENUFOLDER" Name="FasterSSH" />
     </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder" />
   </Fragment>
 
   <Fragment>
@@ -38,8 +77,46 @@
                     Directory="APPMENUFOLDER"
                     WorkingDirectory="INSTALLFOLDER"
                     Advertise="no" />
+          <!-- 桌面快捷方式做成可选功能，默认不勾 -->
         </File>
+        <!-- 卸载时把安装目录一并删掉，别留空壳目录 -->
+        <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+        <!-- 记录安装位置，供卸载与修复时定位 -->
+        <RegistryValue Root="HKLM"
+                       Key="Software\FasterSSH"
+                       Name="InstallLocation"
+                       Type="string"
+                       Value="[INSTALLFOLDER]"
+                       Action="write" />
+        <RegistryValue Root="HKLM"
+                       Key="Software\FasterSSH"
+                       Name="Version"
+                       Type="string"
+                       Value="0.1.0"
+                       Action="write" />
+      </Component>
+
+      <Component Id="DesktopShortcut" Guid="*" Directory="DesktopFolder">
+        <Shortcut Id="DesktopShortcut"
+                  Name="FasterSSH"
+                  Target="[INSTALLFOLDER]FasterSSH.exe"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveDesktopShortcut" On="uninstall" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\FasterSSH"
+                       Name="DesktopShortcut"
+                       Type="integer"
+                       Value="1"
+                       Action="write"
+                       KeyPath="yes" />
       </Component>
     </ComponentGroup>
+  </Fragment>
+
+  <!-- 桌面快捷方式作为可选功能 -->
+  <Fragment>
+    <Feature Id="DesktopLink" Title="创建桌面快捷方式" Level="0" AllowAbsent="yes">
+      <ComponentRef Id="DesktopShortcut" />
+    </Feature>
   </Fragment>
 </Wix>

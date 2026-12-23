@@ -106,7 +106,8 @@ pub fn show(
     let focused = resp.has_focus();
     out.focused = focused;
 
-    ui.painter().rect_filled(rect, skin.radius(), pal.term_bg);
+    // 终端画面铺满整个面板，不圆角：圆角会让它与外层面板之间露出一圈底色缝隙。
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, pal.term_bg);
 
     let mut m = fonts.metrics;
     // Tabby 的 linePadding：额外行距直接进单元高度，行列计算与绘制都用它
@@ -609,7 +610,7 @@ pub fn show(
     if ts.bell == BellMode::Visual && term.bell_flash > 0.0 && now - term.bell_flash < 0.28 {
         let a = (0.28 - (now - term.bell_flash)) * 0.9;
         // 响铃闪烁同属终端内部效果，跟随主题 ANSI 黄而不是界面的语义色。
-        p.rect_filled(rect, skin.radius(), with_alpha(pal.color_index(3), a.max(0.0) as f32));
+        p.rect_filled(rect, CornerRadius::ZERO, with_alpha(pal.color_index(3), a.max(0.0) as f32));
     }
 
     if focused {

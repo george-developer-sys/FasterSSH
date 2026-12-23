@@ -430,14 +430,6 @@ impl GlassSshApp {
         self.tab_bar_rect = Some(rect);
         // 工具条站的是“外壳”层，用发丝线与内容区分，而不是一块圆角卡片。
         chrome::chrome_bar(ui, rect, skin);
-        {
-            let p = ui.painter();
-            let y = if self.cfg.settings.ui.tabs_location == TabsLocation::Bottom { rect.top() } else { rect.bottom() - 0.5 };
-            p.line_segment(
-                [pos2(rect.left(), y), pos2(rect.right(), y)],
-                Stroke::new(1.0, skin.pal.border),
-            );
-        }
 
         // 左：侧栏开关（侧栏收起时同样常驻，随时能再打开）
         let left = Rect::from_min_max(rect.min, pos2(rect.left() + 38.0, rect.bottom()));
@@ -641,11 +633,22 @@ impl GlassSshApp {
 
     fn sidebar(&mut self, ui: &mut Ui, skin: &Skin) {
         self.sidebar_rect = Some(ui.max_rect());
-        let rect = ui.max_rect().shrink2(vec2(5.0, 6.0));
-        chrome::panel_in(ui, rect, skin, skin.r_group(), true);
+        // 贴边面板：整块铺满、不圆角、不投影，与右侧内容区只隔一条发丝线。
+        // 之前是「浮在底色上的圆角卡片」，和标签栏/终端各自一块圆角矩形，
+        // 拼起来就是用户说的割裂感。
+        let rect = ui.max_rect();
+        chrome::chrome_bar(ui, rect, skin);
+        {
+            let p = ui.painter();
+            p.vline(
+                rect.right() - 0.5,
+                rect.y_range(),
+                Stroke::new(1.0, skin.pal.border),
+            );
+        }
         let pal = &skin.pal;
         let icons = &skin.icons;
-        let inner = rect.shrink(12.0);
+        let inner = rect.shrink2(vec2(16.0, 10.0));
 
         // 顶部：iOS 的大标题，工具按钮一律收进标签栏
         let head = Rect::from_min_max(inner.min, Pos2::new(inner.right(), inner.top() + 34.0));
@@ -972,8 +975,9 @@ impl GlassSshApp {
 
     fn center(&mut self, ui: &mut Ui, skin: &Skin) {
         self.center_rect = Some(ui.max_rect());
-        let rect = ui.max_rect().shrink2(vec2(4.0, 2.0));
-        chrome::panel(ui, rect, skin, true);
+        // 与侧栏同理：内容区铺满，不再套一层圆角卡片。
+        let rect = ui.max_rect();
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, skin.pal.window);
         if self.tabs.is_empty() {
             self.pane_rects.clear();
             return;
@@ -1087,9 +1091,12 @@ impl GlassSshApp {
     /// 单个面板：搜索栏 + 终端 + 连接状态提示。
     fn pane(&mut self, ui: &mut Ui, skin: &Skin, idx: usize, inner: Rect, framed: bool) {
         if framed {
-            // 分屏时给每个面板描一圈边，边界一眼可见
-            let stroke = egui::Stroke::new(1.0, skin.pal.border);
-            ui.painter().rect_stroke(inner, skin.radius(), stroke, egui::StrokeKind::Inside);
+            // 分屏边界用发丝线，且只画右/下两条边——四边圆角框会让相邻面板
+            // 之间出现双重线和缝隙，看起来像一个个独立窗口。
+            let p = ui.painter();
+            let c = skin.pal.border;
+            p.vline(inner.right() - 0.5, inner.y_range(), Stroke::new(1.0, c));
+            p.hline(inner.x_range(), inner.bottom() - 0.5, Stroke::new(1.0, c));
         }
         // 点哪个面板就该以它为准：状态栏、断开、终端搜索、这里的「重新连接」全都读 self.active。
         // 浮层打开时不抢焦点，否则点遮罩会把 active 切到背后那块面板。

@@ -123,6 +123,27 @@ pub(crate) fn click_at_size(ctx: &Context, app: &mut GlassSshApp, size: Vec2, at
     );
 }
 
+/// 右键点击。标签/终端的上下文菜单都支持右键，命中区比 20px 的“…”按钮大得多，
+/// 用它来验菜单比扫像素可靠。
+pub(crate) fn right_click_at(ctx: &Context, app: &mut GlassSshApp, at: Pos2) {
+    step(
+        ctx,
+        app,
+        vec![
+            Event::PointerMoved(at),
+            Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE },
+        ],
+    );
+    step(
+        ctx,
+        app,
+        vec![
+            Event::PointerMoved(at),
+            Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE },
+        ],
+    );
+}
+
 pub(crate) fn click_at(ctx: &Context, app: &mut GlassSshApp, at: Pos2) {
     step(
         ctx,
@@ -1171,23 +1192,18 @@ fn tabs_at_bottom_layout_still_works() {
     let (ctx, mut app) = new_app();
     app.cfg.settings.ui.tabs_location = TabsLocation::Bottom;
     idle(&ctx, &mut app, 3);
-    // 标签栏换到底部后，仍然能点中它并打开菜单
-    let mut opened = false;
-    for y in (730..780).step_by(4) {
-        for x in [120.0f32, 200.0, 260.0] {
-            app.tab_menu = None;
-            click_at(&ctx, &mut app, Pos2::new(x, y as f32));
-            idle(&ctx, &mut app, 2);
-            if app.tab_menu.is_some() {
-                opened = true;
-                break;
-            }
-        }
-        if opened {
-            break;
-        }
-    }
-    assert!(opened, "标签栏在底部时也应能点到“…”");
+    // 标签栏换到底部后，仍然能点中它并打开菜单。
+    // 用记录的标签矩形 + 右键，而不是扫硬编码坐标——改一次布局就会整片失效。
+    let rect = *app
+        .tab_rects
+        .iter()
+        .map(|(_, r)| r)
+        .max_by(|a, b| a.width().partial_cmp(&b.width()).unwrap())
+        .expect("应记录到标签矩形");
+    app.tab_menu = None;
+    right_click_at(&ctx, &mut app, rect.center());
+    idle(&ctx, &mut app, 2);
+    assert!(app.tab_menu.is_some(), "标签栏在底部时也应能右键打开菜单");
     app.tab_menu = None;
     app.cfg.settings.ui.tabs_location = TabsLocation::Top;
     idle(&ctx, &mut app, 2);

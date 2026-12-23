@@ -31,3 +31,6 @@ secrets*
 # 本地工具产物
 .qoder-credits/
 .qoder*/
+
+# 安装器资源里的图标是源文件，需要入库
+!installer/res/
