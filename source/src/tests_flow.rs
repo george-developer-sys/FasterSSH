@@ -8,7 +8,7 @@
 
 use crate::app::{GlassSshApp, Overlay, Prompt};
 use crate::config::*;
-use crate::ssh::ConnState;
+use crate::ssh::{ConnState, HostKeyAnswer};
 use crate::tests_ssh::{start_server, temp};
 use crate::tests_ui::{H, W, clear_focus, click_at, grid_ys, idle, step, type_text, key};
 use egui::{Context, Modifiers, Pos2};
@@ -309,6 +309,64 @@ fn flow_host_key_prompt_trusts_then_reconnects_without_asking() {
     assert!(!matches!(app.prompt, Some(Prompt::HostKey { .. })), "已信任的主机不该再弹密钥确认");
     pump_for(&ctx, &mut app, 1);
     assert!(screen_text(&app, tab2).contains("hello from test server"), "重连后应再次拿到远端输出");
+}
+
+/// 批量连接多台未信任的主机：确认框只有一格显示位，后到的必须排队，
+/// 不能把前一个连同它的 respond 通道一起丢掉（通道一断就等于“拒绝”，连接静默失败）。
+#[test]
+fn flow_batch_host_key_prompts_queue_instead_of_overwriting() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let server = start_server(seen);
+    let known = temp("flow-batchkey-known_hosts");
+    let _ = std::fs::remove_file(&known);
+    let mut cfg = flow_cfg(&known, HostKeyMode::Ask);
+    for n in 0..3 {
+        let mut s = Session::new("127.0.0.1", server.port, "tester");
+        s.name = format!("batch-{n}");
+        s.save_password = true;
+        let _ = cfg.set_secret(&password_key(&s.id), "secret");
+        cfg.sessions.push(s);
+    }
+    let (ctx, mut app) = flow_app(cfg);
+    idle(&ctx, &mut app, 2);
+    for i in 0..3 {
+        app.open_session(i);
+    }
+
+    let pending = |a: &GlassSshApp| -> usize { a.prompt.is_some() as usize + a.prompt_queue.len() };
+    pump_until(&ctx, &mut app, 25, |a| if pending(a) == 3 { Some(true) } else { None })
+        .expect("三次连接各自的主机密钥确认都要留下，不能互相顶掉");
+    assert!(app.prompt.is_some(), "应有一个正在显示，其余排队");
+
+    for _ in 0..12 {
+        let taken = app.prompt.take();
+        match taken {
+            Some(Prompt::HostKey { respond, .. }) => {
+                if let Some(tx) = respond {
+                    let _ = tx.send(HostKeyAnswer::AcceptAndSave);
+                }
+            }
+            Some(Prompt::Ask { respond, .. }) => {
+                if let Some(tx) = respond {
+                    let _ = tx.send("secret".to_string());
+                }
+            }
+            None => {}
+        }
+        pump_for(&ctx, &mut app, 1);
+        if app.prompt.is_none() && app.prompt_queue.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(pending(&app), 0, "逐个应答后队列应清空");
+
+    let connected = app
+        .tabs
+        .iter()
+        .filter(|t| t.session.name.starts_with("batch-"))
+        .filter(|t| t.term.state == ConnState::Connected)
+        .count();
+    assert_eq!(connected, 3, "三个确认都应答后，三条连接都应成功");
 }
 
 /// 会话表单走完整遍：填表 → 保存并连接 → 登录后自动执行命令 → 编辑 → 收藏 → 删除。

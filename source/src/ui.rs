@@ -21,6 +21,10 @@ fn clear_frame() -> Frame {
     Frame::new().fill(Color32::TRANSPARENT).stroke(Stroke::NONE).corner_radius(CornerRadius::ZERO).inner_margin(Margin::ZERO)
 }
 
+/// 标题行右侧：窗口控制键 3×46，工具键 3×36。
+const CAPTION_W: f32 = 138.0;
+const TOOL_W: f32 = 108.0;
+
 /// 侧栏宽度区间。默认 268，双击分隔条回到它。
 const SIDEBAR_MIN: f32 = 196.0;
 const SIDEBAR_MAX: f32 = 430.0;
@@ -112,6 +116,9 @@ impl GlassSshApp {
         if sidebar_visible {
             self.sidebar_resize_handle(ui, &skin);
         }
+
+        // 无边框窗口：缩放边要压在所有内容之上才抢得到拖动
+        self.resize_edges(ui);
 
         if self.overlay != Overlay::None {
             self.overlay_layer(ui, &skin);
@@ -297,6 +304,40 @@ impl GlassSshApp {
         );
     }
 
+    /// 无边框窗口的缩放手柄。
+    ///
+    /// `with_decorations(false)` 之后系统不再提供边框，但 `ViewportCommand::BeginResize`
+    /// 仍可用（egui-winit 会转成 winit 的 `drag_resize_window`），所以自己在八条边上触发它。
+    /// 这些交互项在最后一帧注册，命中优先级高于内容区。
+    fn resize_edges(&mut self, ui: &mut Ui) {
+        let r = self.screen;
+        if r.width() < 1.0 {
+            return;
+        }
+        let t = 6.0f32;
+        let c = 16.0f32;
+        use egui::ResizeDirection as D;
+        let edges: [(&str, Rect, D, egui::CursorIcon); 8] = [
+            ("n", Rect::from_min_max(pos2(r.left() + c, r.top()), pos2(r.right() - c, r.top() + t)), D::North, egui::CursorIcon::ResizeVertical),
+            ("s", Rect::from_min_max(pos2(r.left() + c, r.bottom() - t), pos2(r.right() - c, r.bottom())), D::South, egui::CursorIcon::ResizeVertical),
+            ("w", Rect::from_min_max(pos2(r.left(), r.top() + c), pos2(r.left() + t, r.bottom() - c)), D::West, egui::CursorIcon::ResizeHorizontal),
+            ("e", Rect::from_min_max(pos2(r.right() - t, r.top() + c), pos2(r.right(), r.bottom() - c)), D::East, egui::CursorIcon::ResizeHorizontal),
+            ("nw", Rect::from_min_max(r.min, pos2(r.left() + c, r.top() + c)), D::NorthWest, egui::CursorIcon::ResizeNorthWest),
+            ("ne", Rect::from_min_max(pos2(r.right() - c, r.top()), r.max - vec2(-0.0, c)), D::NorthEast, egui::CursorIcon::ResizeNorthEast),
+            ("sw", Rect::from_min_max(pos2(r.left(), r.bottom() - c), pos2(r.left() + c, r.bottom())), D::SouthWest, egui::CursorIcon::ResizeNorthEast),
+            ("se", Rect::from_min_max(pos2(r.right() - c, r.bottom() - c), r.max), D::SouthEast, egui::CursorIcon::ResizeNorthWest),
+        ];
+        for (name, rect, dir, cursor) in edges {
+            let resp = ui.interact(rect, ui.scope_id().with(egui::IdSalt::new(format!("resize-{name}"))), Sense::drag());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(cursor);
+            }
+            if resp.drag_started() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+            }
+        }
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context, now: f64) {
         let events = ctx.input(|i| i.events.clone());
         for ev in events {
@@ -449,10 +490,11 @@ impl GlassSshApp {
             });
         });
 
-        // 中：标签页
+        // 中：标签页。右端要给「工具按钮 + 窗口控制键」让位，否则标签会顶到关闭键下面。
+        let cap_w = CAPTION_W;
         let tabs = Rect::from_min_max(
             pos2(rect.left() + 44.0, rect.top() + 6.0),
-            pos2(rect.right() - 126.0, rect.bottom() - 4.0),
+            pos2(rect.right() - cap_w - TOOL_W - 10.0, rect.bottom() - 4.0),
         );
         let mut activate: Option<usize> = None;
         let mut close_tab: Option<usize> = None;
@@ -536,8 +578,11 @@ impl GlassSshApp {
             });
         });
 
-        // 右：会话搜索 / 终端搜索 / 明暗切换 / 设置
-        let right = Rect::from_min_max(pos2(rect.right() - 122.0, rect.top()), pos2(rect.right() - 4.0, rect.bottom()));
+        // 右：会话搜索 / 终端搜索 / 明暗切换 / 设置（再往右才是窗口控制键）
+        let right = Rect::from_min_max(
+            pos2(rect.right() - cap_w - TOOL_W, rect.top()),
+            pos2(rect.right() - cap_w - 4.0, rect.bottom()),
+        );
         let mut open_term_search = false;
         let mut toggle_mode = false;
         let mut open_settings = false;
@@ -626,6 +671,83 @@ impl GlassSshApp {
                 None => self.open_preview(),
             }
         }
+        // ── 窗口控制键：与标签、工具按钮同处一行 ────────────────────
+        // 无边框窗口（见 main.rs 的 with_decorations(false)），最小化/最大化/关闭
+        // 必须自己画、自己发 ViewportCommand。
+        {
+            let cx = rect.right() - CAPTION_W;
+            let crect = Rect::from_min_max(pos2(cx, rect.top()), pos2(rect.right(), rect.bottom()));
+            let mut idx = 0usize;
+            let mut next = |ui: &mut Ui, label: &'static str, g: String| -> Option<egui::Response> {
+                let id = ui.scope_id().with(egui::IdSalt::new(format!("winbtn-{label}")));
+                let kind = match label {
+                    "min" => chrome::WinButton::Minimize,
+                    "max" => chrome::WinButton::Maximize,
+                    _ => chrome::WinButton::Close,
+                };
+                let r = chrome::win_button(ui, id, &g, kind, skin);
+                let _ = idx;
+                idx += 1;
+                Some(r)
+            };
+            in_rect(ui, "tab:caption", crect, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    if let Some(r) = next(ui, "min", icons.minimize()) {
+                        self.icon_rects.push(("win-min".into(), r.rect));
+                        if r.clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        }
+                    }
+                    if let Some(r) = next(ui, "max", if self.maximized { icons.restore() } else { icons.maximize() }) {
+                        self.icon_rects.push(("win-max".into(), r.rect));
+                        if r.clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!self.maximized));
+                        }
+                    }
+                    if let Some(r) = next(ui, "close", icons.close()) {
+                        self.icon_rects.push(("win-close".into(), r.rect));
+                        if r.clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
+                });
+            });
+        }
+
+        // ── 拖动窗口：只有标题行里没被任何控件占用的空白处才生效 ──────
+        // 不能用 ui.interact 铺一整条 Sense::drag()：实测那会把标签和按钮的点击一起吃掉。
+        // 改成拿本帧记录下来的所有可交互矩形做排除判断。
+        {
+            let pressed = ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
+            let ppos = ctx.input(|i| i.pointer.interact_pos());
+            if let (true, Some(pp)) = (pressed, ppos) {
+                let in_bar = rect.contains(pp);
+                let mut on_widget = false;
+                if let Some(h) = self.hamburger_rect {
+                    on_widget |= h.contains(pp);
+                }
+                on_widget |= rects.iter().any(|(_, r)| r.contains(pp));
+                on_widget |= self.icon_rects.iter().any(|(_, r)| r.contains(pp));
+                if in_bar && !on_widget {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+            }
+            // 双击空白处切换最大化，与系统标题栏行为一致
+            if let Some(pp) = ppos {
+                if rect.contains(pp) && ctx.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) {
+                    let mut on_widget = self.icon_rects.iter().any(|(_, r)| r.contains(pp));
+                    if let Some(h) = self.hamburger_rect {
+                        on_widget |= h.contains(pp);
+                    }
+                    on_widget |= rects.iter().any(|(_, r)| r.contains(pp));
+                    if !on_widget {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!self.maximized));
+                    }
+                }
+            }
+        }
+
         let _ = height;
     }
 
@@ -2329,6 +2451,16 @@ impl GlassSshApp {
                     inner.width().max(60.0),
                 );
                 p.galley(Pos2::new(inner.left(), y0 + 150.0), wg, pal.warn);
+                let queued = self.prompt_queue.len();
+                if queued > 0 {
+                    p.text(
+                        Pos2::new(inner.left(), y0 + 178.0),
+                        Align2::LEFT_TOP,
+                        format!("队列中还有 {queued} 个待处理的确认"),
+                        FontSel::small(ui),
+                        pal.text_faint,
+                    );
+                }
                 let btns = Rect::from_min_max(Pos2::new(inner.left(), panel.bottom() - 54.0), Pos2::new(inner.right(), panel.bottom() - 18.0));
                 let mut ans = None;
                 crate::ui::in_rect(ui, "ui9:btns", btns, |ui| {
@@ -2384,6 +2516,16 @@ impl GlassSshApp {
                 let mut commit = false;
                 let mut cancel = false;
                 let field = Rect::from_min_max(Pos2::new(inner.left(), y + 14.0), Pos2::new(inner.right(), y + 48.0));
+                let queued = self.prompt_queue.len();
+                if queued > 0 {
+                    p.text(
+                        Pos2::new(inner.left(), (field.bottom() + 8.0).min(panel.bottom() - 76.0)),
+                        Align2::LEFT_TOP,
+                        format!("队列中还有 {queued} 个待处理的确认"),
+                        FontSel::small(ui),
+                        pal.text_faint,
+                    );
+                }
                 crate::ui::in_rect(ui, "ui10:field", field, |ui| {
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut value)

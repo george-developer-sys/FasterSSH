@@ -83,7 +83,9 @@ fn main() -> eframe::Result<()> {
         .with_inner_size([want_w, want_h])
         .with_min_inner_size([900.0, 520.0])
         // 经典外观：使用系统标题栏，按钮的排布、尺寸与 Win11 动效都交给系统
-        .with_decorations(true)
+        // 自绘标题栏：会话标签、侧栏开关、工具按钮与最小化/最大化/关闭同处一行（见 ui.rs::tab_bar）。
+        // 无边框后窗口拖动走 ViewportCommand::StartDrag，缩放走 BeginResize。
+        .with_decorations(false)
         .with_transparent(false)
         .with_resizable(true)
         .with_window_level(egui::WindowLevel::Normal);

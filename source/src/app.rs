@@ -476,6 +476,8 @@ pub struct GlassSshApp {
     pub overlay: Overlay,
     pub settings_page: usize,
     pub prompt: Option<Prompt>,
+    /// 后到的确认框在这里排队，避免直接顶掉正在显示的那个。
+    pub prompt_queue: Vec<Prompt>,
     pub sidebar_query: String,
     /// 折叠的分组 id（Tabby 的 profileTree 折叠状态）。
     pub collapsed_groups: std::collections::BTreeSet<String>,
@@ -638,6 +640,7 @@ impl GlassSshApp {
             overlay: Overlay::None,
             settings_page: 0,
             prompt: None,
+            prompt_queue: Vec::new(),
             sidebar_query: String::new(),
             collapsed_groups: Default::default(),
             selector_query: String::new(),
@@ -1711,7 +1714,7 @@ impl GlassSshApp {
             for ev in out.prompts {
                 match ev {
                     SshEvent::HostKey { host, port, algo, fingerprint, line, changed, respond } => {
-                        self.prompt = Some(Prompt::HostKey { host, port, algo, fingerprint, line, changed, respond: Some(respond) });
+                        self.push_prompt(Prompt::HostKey { host, port, algo, fingerprint, line, changed, respond: Some(respond) });
                         repaint = true;
                     }
                     SshEvent::AuthRejected => {
@@ -1737,7 +1740,7 @@ impl GlassSshApp {
                             AskKind::KeyPassphrase => "私钥口令",
                             AskKind::KeyboardInteractive => "服务器要求补充信息",
                         };
-                        self.prompt = Some(Prompt::Ask {
+                        self.push_prompt(Prompt::Ask {
                             title: title.into(),
                             prompt,
                             echo,
@@ -1799,7 +1802,21 @@ impl GlassSshApp {
                 }
             }
         }
+        if self.prompt.is_none() && !self.prompt_queue.is_empty() {
+            self.prompt = Some(self.prompt_queue.remove(0));
+            repaint = true;
+        }
         repaint
+    }
+
+    /// 显示位只有一格：正在显示时后到的确认框进队列，而不是把当前这个连同它的
+    /// respond 通道一起丢掉（通道一断，SSH 线程就把那次询问判成「拒绝」并断开）。
+    pub fn push_prompt(&mut self, p: Prompt) {
+        if self.prompt.is_none() {
+            self.prompt = Some(p);
+        } else {
+            self.prompt_queue.push(p);
+        }
     }
 
     // ------------------------------------------------------- 会话编辑

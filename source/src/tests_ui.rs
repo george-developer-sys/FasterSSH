@@ -18,9 +18,6 @@ pub(crate) const H: f32 = 800.0;
 fn hamburger() -> Pos2 {
     Pos2::new(19.0, 20.0)
 }
-fn mode_toggle() -> Pos2 {
-    Pos2::new(W - 46.0, 20.0)
-}
 fn term_search() -> Pos2 {
     Pos2::new(W - 74.0, 20.0)
 }
@@ -1464,7 +1461,14 @@ fn appearance_toggle_switches_theme_pair_and_keeps_icons() {
     assert!(app.skin.pal.dark, "One Dark Pro 默认应是深色");
     let before = app.cfg.settings.theme.clone();
 
-    click_at(&ctx, &mut app, mode_toggle());
+    // 用记录下来的按钮矩形：标题行右侧的按钮群会因为窗口控制键整体左移，写死坐标必失效
+    let mt = *app
+        .icon_rects
+        .iter()
+        .find(|(k, _)| k == "tb-mode")
+        .map(|(_, r)| r)
+        .expect("应记录到明暗切换按钮矩形");
+    click_at(&ctx, &mut app, mt.center());
     idle(&ctx, &mut app, 3);
 
     assert!(!app.skin.pal.dark, "切换后界面应为浅色");
@@ -1481,8 +1485,14 @@ fn appearance_toggle_switches_theme_pair_and_keeps_icons() {
         );
     }
 
-    // 再切回深色
-    click_at(&ctx, &mut app, mode_toggle());
+    // 再切回深色（同样取记录矩形，不复用第一次的坐标）
+    let mt2 = *app
+        .icon_rects
+        .iter()
+        .find(|(k, _)| k == "tb-mode")
+        .map(|(_, r)| r)
+        .expect("应再次记录到明暗切换按钮矩形");
+    click_at(&ctx, &mut app, mt2.center());
     idle(&ctx, &mut app, 3);
     assert!(app.skin.pal.dark);
     assert_eq!(app.cfg.settings.theme, "one-dark-pro");

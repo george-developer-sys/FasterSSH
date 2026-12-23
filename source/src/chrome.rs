@@ -134,6 +134,18 @@ impl Icons {
     pub fn sidebar(&self) -> String {
         self.g('\u{e700}', '▦')
     }
+
+    pub fn minimize(&self) -> String {
+        self.g('\u{e921}', '–')
+    }
+
+    pub fn maximize(&self) -> String {
+        self.g('\u{e922}', '□')
+    }
+
+    pub fn restore(&self) -> String {
+        self.g('\u{e923}', '❐')
+    }
 }
 
 // ---------------------------------------------------------------- 皮肤
@@ -571,6 +583,45 @@ pub fn button(ui: &mut Ui, text: &str, opts: &UiButton, s: &Skin) -> Response {
     }
     p.galley(Pos2::new(x, r.center().y - galley.size().y / 2.0), galley, color);
     resp
+}
+
+/// 标题栏里的窗口控制按钮（最小化 / 最大化 / 关闭）。
+///
+/// 走 Windows 11 的观感而不是复用 `icon_button`：整格高、无圆角胶囊底、
+/// 悬停只加一层很淡的灰，关闭键悬停变红且字形转白——用户对这三个键的位置和
+/// 反馈是有肌肉记忆的，做成 iOS 圆钮会显得陌生。
+pub enum WinButton {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+pub fn win_button(ui: &mut Ui, id: Id, glyph: &str, kind: WinButton, s: &Skin) -> Response {
+    let pal = &s.pal;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(46.0, ui.available_height().max(30.0)), Sense::click());
+    let hover = ui.ctx().animate_value_with_time(id.with("h"), if resp.hovered() { 1.0 } else { 0.0 }, 0.12);
+    let press = ui.ctx().animate_value_with_time(id.with("p"), if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }, 0.08);
+    let p = ui.painter();
+    let close = matches!(kind, WinButton::Close);
+    if close {
+        if hover > 0.01 {
+            p.rect_filled(rect, CornerRadius::ZERO, mix(Color32::TRANSPARENT, rgb_win_red(), hover));
+        }
+    } else {
+        let a = prism::state::HOVER * hover + prism::state::PRESSED * press;
+        if a > 0.002 {
+            p.rect_filled(rect, CornerRadius::ZERO, with_alpha(pal.text, a));
+        }
+    }
+    let fg = if close && hover > 0.5 { Color32::WHITE } else { pal.text_dim };
+    let g = p.layout_no_wrap(glyph.to_string(), s.icons.font(13.0), fg);
+    p.galley(Pos2::new(rect.center().x - g.size().x / 2.0, rect.center().y - g.size().y / 2.0), g, fg);
+    resp
+}
+
+/// Win11 的关闭键红。
+fn rgb_win_red() -> Color32 {
+    Color32::from_rgb(0xc4, 0x2b, 0x1c)
 }
 
 /// 方形图标按钮：圆形命中区 + 状态层。
