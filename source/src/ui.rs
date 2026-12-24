@@ -635,11 +635,12 @@ impl GlassSshApp {
                 pos2(rect.right(), rect.bottom()),
             );
             in_rect(ui, "tab:caption", strip, |ui| {
+                let cell_h = strip.height();
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
                     let cell = |ui: &mut Ui, key: &str, glyph: &str, kind: chrome::WinButton| {
                         let id = ui.scope_id().with(egui::IdSalt::new(format!("cell-{key}")));
-                        chrome::win_button(ui, id, glyph, kind, skin)
+                        chrome::win_button(ui, id, glyph, kind, cell_h, skin)
                     };
                     let g = icons.search();
                     let r = cell(ui, "search", &g, chrome::WinButton::Tool)

@@ -598,9 +598,11 @@ pub enum WinButton {
     Tool,
 }
 
-pub fn win_button(ui: &mut Ui, id: Id, glyph: &str, kind: WinButton, s: &Skin) -> Response {
+/// `height` 必须由调用方给出整条标题栏的高度：嵌套 `horizontal` 里
+/// `ui.available_height()` 会退化成 0，靠兜底值会让按钮贴着栏顶往下挂。
+pub fn win_button(ui: &mut Ui, id: Id, glyph: &str, kind: WinButton, height: f32, s: &Skin) -> Response {
     let pal = &s.pal;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(46.0, ui.available_height().max(30.0)), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(46.0, height.max(30.0)), Sense::click());
     let hover = ui.ctx().animate_value_with_time(id.with("h"), if resp.hovered() { 1.0 } else { 0.0 }, 0.12);
     let press = ui.ctx().animate_value_with_time(id.with("p"), if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }, 0.08);
     let p = ui.painter();

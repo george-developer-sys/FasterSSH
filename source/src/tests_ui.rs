@@ -1431,6 +1431,20 @@ fn tab_bar_right_cluster_is_five_equal_cells() {
     }
     // 最右一个键要贴着窗口右端
     assert!(rects[4].right() >= app.screen.right() - 1.0, "关闭键应贴到窗口右端");
+
+    // 关键：格子必须**在整条标签栏里垂直居中**，而不是只跟彼此对齐。
+    // 上一版只断言了互相对齐，结果五个键一起贴着栏顶也照样通过。
+    let bar = app.tab_bar_rect.expect("应记录标签栏矩形");
+    for (k, r) in keys.iter().zip(&rects) {
+        assert!(
+            r.height() >= bar.height() - 1.0,
+            "{k} 高度 {} 没铺满标签栏 {}",
+            r.height(),
+            bar.height()
+        );
+        let off = r.center().y - bar.center().y;
+        assert!(off.abs() <= 1.0, "{k} 在标签栏里没垂直居中，偏移 {off:.1}px");
+    }
 }
 
 #[test]
