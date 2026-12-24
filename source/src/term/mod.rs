@@ -159,6 +159,11 @@ impl Term {
         self.vt.grid.rows
     }
 
+    /// 当前 DEC 私有模式对应的按键编码方式（粘贴、应用光标方向键等要用）。
+    pub fn key_modes(&self) -> crate::term::input::KeyModes {
+        crate::term::input::KeyModes::from(&self.vt.grid.modes)
+    }
+
     pub fn connected(&self) -> bool {
         matches!(self.state, ConnState::Connected)
     }

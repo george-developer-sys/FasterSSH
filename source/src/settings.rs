@@ -93,9 +93,10 @@ fn combo(ui: &mut Ui, skin: &Skin, label: &str, value: &mut String, names: &[Str
     ui.horizontal(|ui| {
         ui.label(WidgetText::from(label.to_string()).color(pal.text_dim).size(prism::text::FOOTNOTE));
         let display = if value.is_empty() { placeholder.to_string() } else { value.clone() };
+        // ComboBox 的底色走 egui 的 widget 视觉（见 theme.rs 的 weak_bg_fill）
         egui::ComboBox::from_id_salt(Id::unique(label))
             .selected_text(WidgetText::from(display).color(if value.is_empty() { pal.text_faint } else { pal.text }))
-            .width(280.0)
+            .width(260.0)
             .show_ui(ui, |ui| {
                 if ui.selectable_label(value.is_empty(), placeholder).clicked() {
                     value.clear();
@@ -1132,7 +1133,8 @@ impl GlassSshApp {
             ui.horizontal(|ui| {
                 ui.label(WidgetText::from("默认端口").color(pal.text_dim).size(prism::text::FOOTNOTE));
                 let mut port = s.default_port as i32;
-                if ui.add(egui::DragValue::new(&mut port).range(1..=65535)).changed() {
+                let slot = crate::ui::field_slot(ui, skin, 110.0, 30.0);
+                if ui.put(slot, egui::DragValue::new(&mut port).range(1..=65535)).changed() {
                     s.default_port = port as u16;
                     c = true;
                 }

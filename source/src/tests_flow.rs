@@ -121,8 +121,10 @@ fn flow_quick_connect_to_connected_shell_and_back() {
     let known = temp("flow-quick-known_hosts");
     let _ = std::fs::remove_file(&known);
     let (ctx, mut app) = flow_app(flow_cfg(&known, HostKeyMode::AutoAdd));
+    // 状态栏默认已改为关闭，本用例测的就是它的断开入口
+    app.cfg.settings.ui.status_bar = true;
     idle(&ctx, &mut app, 2);
-    assert_eq!(app.tabs.len(), 1, "启动时只有一个预览标签");
+    assert_eq!(app.tabs.len(), 1, "启动时只有一个本机终端标签");
 
     // 1) 找到快速连接输入框并确认它能打字
     let input = format!("ssh tester@127.0.0.1 -p {}", server.port);
@@ -144,10 +146,17 @@ fn flow_quick_connect_to_connected_shell_and_back() {
     assert_eq!(app.quick, input, "输入框内容应与键入一致");
 
     // 3) 点“连接”按钮：必须真的产生一个非预览标签
+    // 用记录下来的按钮矩形：状态栏开关会整体挪动页脚，写死 y 必失效
+    let connect_at = app
+        .foot_rects
+        .iter()
+        .find(|(k, _)| k == "connect")
+        .map(|(_, r)| r.center())
+        .expect("应记录侧栏“连接”按钮矩形");
     let opened = click_until(
         &ctx,
         &mut app,
-        band_points(30.0, 240.0, 10.0, &[716.0, 724.0, 732.0, 740.0]),
+        [connect_at],
         |a| {
             a.overlay = Overlay::None;
             if a.tabs.len() > 1 && !a.tabs[a.active].preview {

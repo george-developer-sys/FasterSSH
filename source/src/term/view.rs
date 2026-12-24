@@ -32,7 +32,7 @@ pub struct ViewOutcome {
 }
 
 /// 把剪贴板文本变成要发给远端的字节；多行且开启警告时先要用户确认。
-fn paste_bytes_for(text: &str, ts: &crate::config::TerminalSettings, key_modes: KeyModes) -> Option<Vec<u8>> {
+pub(crate) fn paste_bytes_for(text: &str, ts: &crate::config::TerminalSettings, key_modes: KeyModes) -> Option<Vec<u8>> {
     let text = sanitize_paste(text, ts);
     if text.is_empty() {
         return Some(Vec::new());
@@ -88,6 +88,9 @@ pub fn show(
     ctx: &Context,
     letter_spacing: f32,
     hotkeys: &std::collections::BTreeMap<String, Vec<String>>,
+    // locked：有浮层（设置、表单、确认框、菜单）挡在上面时为 true。
+    // egui 的 smooth_scroll_delta 是全局的，不挡的话滚轮会同时滚到底下的终端。
+    locked: bool,
 ) -> ViewOutcome {
     let mut out = ViewOutcome { resize: None, clipboard: None, focused: false, more: false, reconnect: false, paste_confirm: None, open_link: None };
 
@@ -102,6 +105,23 @@ pub fn show(
     if term.want_focus || resp.clicked() || resp.drag_started() {
         term.want_focus = false;
         resp.request_focus();
+    }
+    // 关键：egui 的 Memory::handle_input 在**任何 UI 代码跑之前**就把裸 Tab /
+    // 方向键 / Esc 当成「焦点跳转」处理掉，终端因此永远收不到 Tab，
+    // shell 的命令行补全完全失效。这里声明这些键归终端自己，
+    // 别让焦点系统截走（xterm / Windows Terminal / Tabby 都是这个行为）。
+    if resp.has_focus() || resp.clicked() {
+        ctx.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                resp.id,
+                egui::EventFilter {
+                    tab: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                },
+            )
+        });
     }
     let focused = resp.has_focus();
     out.focused = focused;
@@ -260,7 +280,15 @@ pub fn show(
             })
             .unwrap_or(mods)
     });
-    let hover = ctx.input(|i| i.pointer.hover_pos()).filter(|pp| rect.contains(*pp));
+    // 拖选时指针很容易滑出终端矩形（拖到状态栏、标签栏甚至窗口外）。
+    // 之前 hover 一旦被 `rect.contains` 过滤掉，选区就不再更新，而且下面那条
+    // 「点在外面就清空选区」的分支会直接把刚选中的内容抹掉——表现就是
+    // 「稍微出界拖动就断，选字特别卡顿」。改成：按住不放期间不看边界，
+    // 只把算出来的行列夹回可视网格。
+    let dragging = resp.is_pointer_button_down_on();
+    let hover = ctx
+        .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
+        .filter(|pp| pp.is_finite() && (dragging || rect.contains(*pp)));
     let break_chars: Vec<char> = ts.word_chars.chars().collect();
 
     if let Some(pp) = hover {
@@ -287,7 +315,10 @@ pub fn show(
             if let Some(link) = link_at(&row_text, cell_idx.0) {
                 out.open_link = Some(link);
             }
-        } else if resp.drag_started() || resp.clicked() {
+        } else if resp.drag_started() || resp.double_clicked() || resp.triple_clicked() {
+            // 单击不产生选区：之前 `resp.clicked()` 也会建一个 1 格宽的高亮块，
+            // 于是随便点一下终端就出现一个色块。选区只在按住拖动、
+            // 或双击（选词）/三击（选行）时建立。
             let kind = if resp.triple_clicked() && ts.triple_click_line {
                 SelectKind::Line
             } else if resp.double_clicked() {
@@ -301,12 +332,16 @@ pub fn show(
                 SelectKind::Line => (0, grid.line_end(abs)),
             };
             grid.select(Some(Selection { anchor: (a, abs), focus: (b, abs), kind }));
+        } else if resp.clicked() {
+            grid.select(None);
         } else if resp.dragged() {
             if let Some(sel) = grid.selection {
+                // 出界时把列夹回网格内，指针在窗口外也能继续把选区拖到头/尾行
+                let col = (cell_idx.0.min(cols.saturating_sub(1))) as u32;
                 let focus = match sel.kind {
-                    SelectKind::Char => (cell_idx.0 as u32, abs),
+                    SelectKind::Char => (col, abs),
                     SelectKind::Word => {
-                        let (a, b) = grid.word_range(cell_idx.0 as u32, abs, &break_chars);
+                        let (a, b) = grid.word_range(col, abs, &break_chars);
                         (if sel.anchor.0 <= a { b } else { a }, abs)
                     }
                     SelectKind::Line => (grid.line_end(abs), abs),
@@ -360,7 +395,7 @@ pub fn show(
     }
 
     // ---- 滚轮 ------------------------------------------------------
-    let scroll = ctx.input(|i| i.smooth_scroll_delta().y);
+    let scroll = if locked { 0.0 } else { ctx.input(|i| i.smooth_scroll_delta().y) };
     if scroll.abs() > 0.5 && hover.is_some() {
         let lines = (scroll / m.cell_h).round() as i32;
         // egui 约定：delta 描述「内容该怎么动」，y > 0 表示内容往下走 = 往回翻历史；
@@ -769,7 +804,7 @@ pub fn sanitize_paste(text: &str, ts: &crate::config::TerminalSettings) -> Strin
     t
 }
 
-fn read_clipboard() -> String {
+pub(crate) fn read_clipboard() -> String {
     arboard::Clipboard::new()
         .and_then(|mut c| c.get_text())
         .unwrap_or_default()

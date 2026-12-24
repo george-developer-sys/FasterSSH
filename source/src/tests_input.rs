@@ -189,3 +189,34 @@ fn key_modes_are_derived_from_grid_modes() {
     let km = KeyModes::from(&m);
     assert!(km.app_cursor && km.bracketed_paste && km.sgr_mouse && km.mouse && km.focus_events);
 }
+
+/// Tab 必须**原样发一个 0x09** 给 shell（本地 ConPTY 或远端 bash 的补全都靠它），
+/// 而且不能被 egui 抢去做焦点切换。这里挂一个假连接，直接收发出的字节。
+#[test]
+fn tab_is_sent_exactly_once_for_completion() {
+    use crate::ssh::{self, SshControl};
+    use crate::tests_ui::{idle, key, new_app};
+    use egui::Modifiers;
+    let (ctx, mut app) = new_app();
+    idle(&ctx, &mut app, 2);
+    let tab = app.active;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let (rz, _rzr) = tokio::sync::mpsc::channel::<(u32, u32)>(4);
+    let (sd, _sdr) = tokio::sync::mpsc::channel::<()>(1);
+    let (_ev, recv) = ssh::EventReceiver::new();
+    app.tabs[tab].term.attach(SshControl::new(tx, rz, sd), recv);
+    // 用点击拿焦点，和真实用户一样
+    let area = app.pane_rects.iter().find(|(i, _)| *i == tab).map(|(_, r)| *r).expect("应有面板矩形");
+    crate::tests_ui::click_at(&ctx, &mut app, area.center());
+    idle(&ctx, &mut app, 2);
+    let mut got: Vec<u8> = Vec::new();
+    while let Ok(b) = rx.try_recv() {
+        got.extend(b);
+    }
+    key(&ctx, &mut app, egui::Key::Tab, Modifiers::NONE);
+    idle(&ctx, &mut app, 2);
+    while let Ok(b) = rx.try_recv() {
+        got.extend(b);
+    }
+    assert_eq!(got, b"\t", "Tab 应当且只应当发一个 0x09，实际 {got:?}");
+}

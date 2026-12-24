@@ -961,11 +961,20 @@ impl Palette {
             let v = &mut visuals.widgets;
             set(&mut v.noninteractive, Color32::TRANSPARENT, self.border, Color32::TRANSPARENT);
             v.noninteractive.fg_stroke = Stroke::new(1.0, self.text);
-            set(&mut v.inactive, Color32::TRANSPARENT, self.border, Color32::TRANSPARENT);
+            set(&mut v.inactive, Color32::TRANSPARENT, self.border, self.inset);
             v.inactive.bg_fill = self.selected;
             set(&mut v.hovered, self.hover, self.border_bright, self.hover);
             set(&mut v.active, self.pressed, self.accent, self.pressed);
             set(&mut v.open, self.hover, self.accent, self.hover);
+            // ComboBox 与 DragValue 在 egui 0.38 里是「和 Button 同一套 atom 样式」画出来的，
+            // 用的是 weak_bg_fill 而不是 bg_fill。之前 weak_bg_fill 全是透明，
+            // 于是表单里 TextEdit 有胶囊、下拉框和数字框却是裸的，看着像漏了边框。
+            // 给它们输入框同级的底色，就和 ftext 的字段对齐了。
+            v.inactive.weak_bg_fill = self.inset;
+            v.inactive.bg_stroke = Stroke::new(1.0, self.border);
+            v.hovered.weak_bg_fill = self.inset;
+            v.active.weak_bg_fill = self.inset;
+            v.open.weak_bg_fill = self.inset;
             for w in [&mut v.inactive, &mut v.hovered, &mut v.active, &mut v.open, &mut v.noninteractive] {
                 w.bg_stroke.width = 1.0;
             }

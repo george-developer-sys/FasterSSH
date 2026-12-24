@@ -198,6 +198,12 @@ pub enum AppCmd {
     ToggleSidebar,
     Settings,
     Search,
+    /// 复制当前选区（Tabby 的 terminal:copy）。
+    Copy,
+    /// 粘贴剪贴板（Tabby 的 terminal:paste）。
+    Paste,
+    /// 全选终端内容（Tabby 的 terminal:selectAll）。
+    SelectAll,
     FontBigger,
     FontSmaller,
     FontReset,
@@ -239,6 +245,9 @@ impl AppCmd {
             "app:toggle-sidebar" => AppCmd::ToggleSidebar,
             "app:preferences" => AppCmd::Settings,
             "app:search" => AppCmd::Search,
+            "app:copy" => AppCmd::Copy,
+            "app:paste" => AppCmd::Paste,
+            "app:select-all" => AppCmd::SelectAll,
             "app:reconnect" => AppCmd::Reconnect,
             "app:quick-connect" => AppCmd::QuickConnect,
             "app:command-selector" => AppCmd::CommandPalette,
@@ -494,6 +503,15 @@ pub struct GlassSshApp {
     pub prompt: Option<Prompt>,
     /// 后到的确认框在这里排队，避免直接顶掉正在显示的那个。
     pub prompt_queue: Vec<Prompt>,
+    /// 每次打开会话表单自增，用来把表单的滚动位置复位到顶部。
+    pub form_epoch: u64,
+    /// 端口输入框的文本草稿。直接绑 u16 的话「删空准备打新端口」会被立刻回填，
+    /// 所以留一份草稿，换会话（editing.id 变了）时自动重置。
+    pub port_draft: String,
+    pub port_draft_for: String,
+    /// 会话表单面板矩形，供溢出审计用。
+    /// （之前只审计「面板在不在屏幕内」，字段横向撑出面板两次都没人发现。）
+    pub session_panel_rect: Option<egui::Rect>,
     pub sidebar_query: String,
     /// 折叠的分组 id（Tabby 的 profileTree 折叠状态）。
     pub collapsed_groups: std::collections::BTreeSet<String>,
@@ -661,6 +679,10 @@ impl GlassSshApp {
             settings_page: 0,
             prompt: None,
             prompt_queue: Vec::new(),
+            form_epoch: 0,
+            session_panel_rect: None,
+            port_draft: String::new(),
+            port_draft_for: String::new(),
             sidebar_query: String::new(),
             collapsed_groups: Default::default(),
             selector_query: String::new(),
@@ -853,6 +875,21 @@ impl GlassSshApp {
                 self.active = self.active.min(self.tabs.len() - 1);
             }
         }
+    }
+
+    /// 当前是否有浮层盖在主界面之上（设置、表单、确认框、菜单、调色板）。
+    /// 终端要据此放弃滚轮处理：egui 的 smooth_scroll_delta 是全局的，
+    /// 不挡的话打开设置滚一下，背后的终端也跟着翻历史。
+    pub fn modal_up(&self) -> bool {
+        self.overlay != Overlay::None
+            || self.prompt.is_some()
+            || !self.prompt_queue.is_empty()
+            || self.tab_menu.is_some()
+            || self.renaming.is_some()
+            || self.paste_confirm.is_some()
+            || self.close_confirm.is_some()
+            || self.layout_naming
+            || self.palette_open
     }
 
     pub fn is_start_page(&self, idx: usize) -> bool {

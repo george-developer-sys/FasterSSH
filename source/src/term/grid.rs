@@ -867,6 +867,13 @@ impl Grid {
         out
     }
 
+    /// 全选：从回滚区最早一行一直选到当前可见区最后一行。
+    pub fn select_all(&mut self, visible_rows: usize) -> bool {
+        let first = -(self.scrollback.len() as i32);
+        let last = self.visible_top() + visible_rows.saturating_sub(1) as i32;
+        self.select(Some(Selection { anchor: (0, first), focus: (self.cols as u32, last.max(first)), kind: SelectKind::Line }))
+    }
+
     pub fn word_range(&self, x: u32, y: i32, break_chars: &[char]) -> (u32, u32) {
         let Some(line) = self.line_at(y) else { return (x, x + 1) };
         let chars: Vec<char> = line.cells.iter().filter(|c| c.width != 0).map(|c| c.ch).collect();

@@ -140,7 +140,8 @@ impl Default for FontSettings {
             ui_family: String::new(),
             ui_size: 14.0,
             term_family: String::new(),
-            term_size: 14.0,
+            // 终端字号默认 22px：14 在 2K/4K 屏上偏小，SSH 输出看着费劲
+            term_size: 22.0,
             line_height: 1.25,
             letter_spacing: 0.0,
             cjk_fallback: String::new(),
@@ -421,7 +422,7 @@ impl Default for SshSettings {
 }
 
 /// 当前配置格式版本（迁移链的终点）。
-pub const CONFIG_VERSION: u32 = 4;
+pub const CONFIG_VERSION: u32 = 5;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -458,7 +459,8 @@ impl Default for UiSettings {
             sidebar_width: 268.0,
             sidebar_visible: true,
             show_recent_profiles: 3,
-            status_bar: true,
+            // 状态栏默认收起，需要的人在「设置 → 界面」里打开
+            status_bar: false,
             show_tab_close: true,
             show_tab_options: true,
             tabs_in_fullscreen: false,
@@ -1387,6 +1389,24 @@ pub fn migrate(doc: &mut toml::Value) -> bool {
                     if !tbl.contains_key("local_shell") {
                         tbl.insert("local_shell".into(), toml::Value::String(String::new()));
                     }
+                    changed = true;
+                }
+            }
+        }
+    }
+    if version < 5 {
+        // v4 → v5：终端字号出厂值 14 → 22、状态栏默认改为关闭。
+        // 只动「仍是旧出厂值」的配置，用户自己调过的不碰。
+        if let Some(settings) = doc.get_mut("settings").and_then(|v| v.as_table_mut()) {
+            if let Some(font) = settings.get_mut("font").and_then(|v| v.as_table_mut()) {
+                if font.get("term_size").and_then(|v| v.as_float()) == Some(14.0) {
+                    font.insert("term_size".into(), toml::Value::Float(22.0));
+                    changed = true;
+                }
+            }
+            if let Some(ui) = settings.get_mut("ui").and_then(|v| v.as_table_mut()) {
+                if ui.get("status_bar").and_then(|v| v.as_bool()) == Some(true) {
+                    ui.insert("status_bar".into(), toml::Value::Boolean(false));
                     changed = true;
                 }
             }

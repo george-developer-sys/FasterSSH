@@ -127,6 +127,7 @@ fn main() -> eframe::Result<()> {
                         app.editing = config::Session::new("", app.cfg.settings.ssh.default_port, &app.cfg.settings.ssh.default_user);
                         app.edit_target = None;
                         app.overlay = app::Overlay::NewSession;
+                        app.form_epoch += 1;
                     }
                     "--theme" => {
                         if let Some(id) = args.get(i + 1) {

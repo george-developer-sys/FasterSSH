@@ -177,3 +177,40 @@ fn default_sidebar_width_fits_the_search_placeholder() {
     let text_room = s.width() - 32.0 - 30.0;
     assert!(text_room >= 120.0, "默认宽度下文字区只有 {text_room:.1}px，放不下占位文字");
 }
+
+/// 拖动侧栏时两个页脚按钮必须一起变宽。
+/// 之前「新建会话」取的是固定文字宽度下限，多余空间全给「连接」，
+/// 表现就是拖宽侧栏只有连接在动。
+#[test]
+fn both_footer_buttons_grow_with_the_sidebar() {
+    // 196 放不下「新建会话」四个字，会退化成图标按钮，属于另一种模式，单独断言
+    let widths = [268.0f32, 340.0, 430.0];
+    let mut news = Vec::new();
+    let mut cons = Vec::new();
+    for w in widths {
+        let (ctx, mut app) = app_with(w);
+        let get = |k: &str| app.foot_rects.iter().find(|(n, _)| n == k).map(|(_, r)| r.width());
+        let (a, b) = (get("new"), get("connect"));
+        let (a, b) = (a.expect("应记录新建会话按钮"), b.expect("应记录连接按钮"));
+        news.push(a);
+        cons.push(b);
+    }
+    for i in 1..widths.len() {
+        assert!(news[i] - news[i - 1] > 6.0, "侧栏 {w1}→{w2} 时新建会话只变了 {d:.1}px", w1 = widths[i - 1], w2 = widths[i], d = news[i] - news[i - 1]);
+        assert!(cons[i] > cons[i - 1], "侧栏变宽时连接按钮也该变宽");
+    }
+    // 两个按钮都要吃掉可观的增量，而不是一个动一个不动
+    let dn = news.last().unwrap() - news[0];
+    let dc = cons.last().unwrap() - cons[0];
+    assert!(dn > 40.0, "新建会话总增量只有 {dn:.1}px");
+    assert!(dc > 40.0, "连接总增量只有 {dc:.1}px");
+    assert!((dn - dc).abs() <= 8.0, "增量分配不均：新建 {dn:.1} vs 连接 {dc:.1}");
+
+    // 图标模式（196）下也不能完全不动：连接仍要吃到剩余空间
+    let (ctx2, app2) = app_with(196.0);
+    let _ = ctx2;
+    let n196 = app2.foot_rects.iter().find(|(k, _)| k == "new").map(|(_, r)| r.width()).unwrap();
+    let c196 = app2.foot_rects.iter().find(|(k, _)| k == "connect").map(|(_, r)| r.width()).unwrap();
+    assert!(n196 < 70.0, "196 宽时新建会话应是图标态，实际 {n196:.1}");
+    assert!(c196 > 90.0, "196 宽时连接应占满剩余，实际 {c196:.1}");
+}

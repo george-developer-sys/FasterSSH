@@ -161,6 +161,30 @@ pub(crate) fn click_at(ctx: &Context, app: &mut GlassSshApp, at: Pos2) {
     );
 }
 
+/// 按住 `from`，按 `path` 依次移动，最后在 path 末点松开。
+pub(crate) fn drag(ctx: &Context, app: &mut GlassSshApp, from: Pos2, path: &[Pos2]) {
+    step(
+        ctx,
+        app,
+        vec![
+            Event::PointerMoved(from),
+            Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+        ],
+    );
+    for p in path {
+        step(ctx, app, vec![Event::PointerMoved(*p)]);
+    }
+    let last = path.last().copied().unwrap_or(from);
+    step(
+        ctx,
+        app,
+        vec![
+            Event::PointerMoved(last),
+            Event::PointerButton { pos: last, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+        ],
+    );
+}
+
 pub(crate) fn key(ctx: &Context, app: &mut GlassSshApp, k: egui::Key, m: Modifiers) {
     step(ctx, app, vec![Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: m }]);
     step(ctx, app, vec![Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: m }]);
@@ -1104,6 +1128,63 @@ fn shift_click_extends_existing_selection() {
     assert_eq!(now.anchor, first.anchor, "锚点应保持不变");
     assert_ne!(now.focus, first.focus, "焦点应被拉到新位置");
 }
+/// 单击终端不该留下一个 1 格宽的高亮色块（选区只在拖动 / 双击 / 三击时建立）。
+#[test]
+fn single_click_in_terminal_does_not_create_selection() {
+    let (ctx, mut app) = new_app();
+    let m = app.fonts.metrics;
+    let origin = Pos2::new(268.0 + 4.0 + 10.0, 40.0 + 2.0 + 8.0 + 10.0);
+    idle(&ctx, &mut app, 2);
+    app.tabs[0].term.vt.grid.select(None);
+    let at = Pos2::new(origin.x + m.advance * 12.0, origin.y + m.cell_h * 4.0);
+    click_at(&ctx, &mut app, at);
+    idle(&ctx, &mut app, 2);
+    assert!(app.tabs[0].term.vt.grid.selection.is_none(), "单击不该留下高亮色块");
+
+    // 按住拖动则必须出现选区
+    let to = Pos2::new(origin.x + m.advance * 24.0, origin.y + m.cell_h * 6.0);
+    drag(&ctx, &mut app, at, &[Pos2::new(at.x + m.advance, at.y), to]);
+    idle(&ctx, &mut app, 2);
+    let sel = app.tabs[0].term.vt.grid.selection.expect("拖动应当建立选区");
+    assert_ne!(sel.anchor, sel.focus, "选区应有宽度");
+}
+
+/// 拖选时指针滑出终端矩形不该中断选区——之前一出界就不再更新（甚至被清空）。
+#[test]
+fn drag_selection_survives_leaving_the_terminal_rect() {
+    let (ctx, mut app) = new_app();
+    let m = app.fonts.metrics;
+    let origin = Pos2::new(268.0 + 4.0 + 10.0, 40.0 + 2.0 + 8.0 + 10.0);
+    idle(&ctx, &mut app, 2);
+    app.tabs[0].term.vt.grid.select(None);
+    let at = Pos2::new(origin.x + m.advance * 6.0, origin.y + m.cell_h * 3.0);
+    step(
+        &ctx,
+        &mut app,
+        vec![
+            Event::PointerMoved(at),
+            Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+        ],
+    );
+    // 先在界内拖一段
+    let mid = at + vec2(0.0, m.cell_h * 4.0);
+    step(&ctx, &mut app, vec![Event::PointerMoved(mid)]);
+    let inside = app.tabs[0].term.vt.grid.selection.expect("界内拖动应建立选区").focus.1;
+    // 再拖到终端矩形之外（远超可视行数）
+    let out = at + vec2(m.advance * 40.0, m.cell_h * 400.0);
+    step(&ctx, &mut app, vec![Event::PointerMoved(out)]);
+    let after = app.tabs[0].term.vt.grid.selection.expect("指针出界后选区必须还在").focus.1;
+    assert!(after > inside, "指针出界后选区不再延伸：界内行 {inside}，出界后行 {after}");
+    // 松手后也不能被清掉
+    step(
+        &ctx,
+        &mut app,
+        vec![Event::PointerButton { pos: out, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }],
+    );
+    idle(&ctx, &mut app, 2);
+    assert!(app.tabs[0].term.vt.grid.selection.is_some(), "松手后选区不该消失");
+}
+
 // -------------------------------------------------- 标签与窗口设置
 
 #[test]
@@ -2030,4 +2111,115 @@ fn background_bell_notifies_only_inactive_tabs() {
     app.tabs[0].term.vt.feed(b"\x07");
     app.poll(&ctx, 3.0);
     assert_eq!(app.notifications.len(), n, "关闭 desktopNotifications 后不该发通知");
+}
+
+/// 浮层打开时，滚轮只能作用于浮层，不能同时翻背后终端的回滚区。
+#[test]
+fn wheel_does_not_scroll_the_terminal_behind_a_modal() {
+    let (ctx, mut app) = new_app();
+    let tab = app.active;
+    // 造出可回滚的内容
+    let text: String = (1..=400).map(|i| format!("line {i}\r\n")).collect();
+    app.tabs[tab].term.vt.feed(text.as_bytes());
+    idle(&ctx, &mut app, 2);
+    let wheel = |ctx: &Context, app: &mut GlassSshApp| {
+        step(
+            ctx,
+            app,
+            vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, 240.0),
+                modifiers: Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            }],
+        );
+    };
+    // 滚轮只作用于指针下方的终端，先把指针移到面板里
+    let area = app.pane_rects.iter().find(|(i, _)| *i == tab).map(|(_, r)| *r).expect("应有面板矩形");
+    step(&ctx, &mut app, vec![Event::PointerMoved(area.center())]);
+    idle(&ctx, &mut app, 1);
+    // 先确认没浮层时滚轮确实有效（否则这个断言是空的）
+    wheel(&ctx, &mut app);
+    idle(&ctx, &mut app, 1);
+    let moved = app.tabs[tab].term.vt.grid.scroll_offset;
+    assert!(moved > 0, "无浮层时滚轮应能翻回滚区，实际 {moved}");
+    // 浮层打开后再复位，避免上一次滚轮的残余 delta 干扰起点
+    app.overlay = Overlay::Settings;
+    idle(&ctx, &mut app, 4);
+    app.tabs[tab].term.vt.grid.scroll_to(0);
+    idle(&ctx, &mut app, 2);
+    assert_eq!(app.tabs[tab].term.vt.grid.scroll_offset, 0, "起点应为最新行");
+    wheel(&ctx, &mut app);
+    idle(&ctx, &mut app, 3);
+    assert_eq!(app.tabs[tab].term.vt.grid.scroll_offset, 0, "设置页打开时滚轮不该翻背后终端");
+}
+
+/// 设置窗口是工作区：点它外面不该直接关掉（会丢掉没保存的改动）。
+#[test]
+fn settings_panel_does_not_close_on_outside_click() {
+    let (ctx, mut app) = new_app();
+    app.overlay = Overlay::Settings;
+    idle(&ctx, &mut app, 2);
+    // 遮罩的可点区在面板之外：取窗口左下角
+    click_at(&ctx, &mut app, Pos2::new(12.0, H - 12.0));
+    idle(&ctx, &mut app, 2);
+    assert_eq!(app.overlay, Overlay::Settings, "点设置面板外面不该关掉设置");
+
+    // 选择器仍然保留「点空白即关闭」的临时面板语义
+    app.overlay = Overlay::Selector;
+    idle(&ctx, &mut app, 2);
+    click_at(&ctx, &mut app, Pos2::new(12.0, H - 12.0));
+    idle(&ctx, &mut app, 2);
+    assert_eq!(app.overlay, Overlay::None, "选择器点空白应当关闭");
+}
+
+/// 会话表单的溢出审计：比对**实际画出来的图形边界**与面板矩形。
+/// 之前只记录「我分配给控件的矩形」，而控件真实绘制宽度可以超出它，
+/// 于是「保活失败次数」整块画到面板外面这种事连续两轮都没被发现。
+#[test]
+fn audit_session_form_shapes_fit_the_panel() {
+    for size in [vec2(1280.0, 800.0), vec2(1000.0, 640.0), vec2(900.0, 560.0)] {
+      for px in [14.0f32, 18.0, 22.0] {
+        let (ctx, mut app) = new_app();
+        app.cfg.settings.fonts.ui_size = px;
+        app.refresh_fonts_ctx(&ctx);
+        app.overlay = Overlay::NewSession;
+        app.form_advanced = true;
+        idle_size(&ctx, &mut app, size, 4);
+        let panel = app.session_panel_rect.expect("应记录会话表单面板");
+        let shapes = frame_bounds(&ctx, &mut app, size);
+        let mut bad: Vec<String> = Vec::new();
+        for (clip, sh) in &shapes {
+            // 只审计「裁剪区整个落在面板内」的图形，也就是表单自己画的东西；
+            // 遮罩、终端、标签栏的裁剪区在面板之外，它们本来就该铺满屏幕。
+            if !panel.contains(clip.min) || !panel.contains(clip.max) {
+                continue;
+            }
+            let b = sh.visual_bounding_rect();
+            if !b.is_finite() || b.width() <= 0.0 {
+                continue;
+            }
+            if b.right() > panel.right() + 1.0 || b.left() < panel.left() - 1.0 {
+                bad.push(format!("{:?} x {:.1}..{:.1} clip x {:.1}..{:.1}", std::mem::discriminant(sh), b.left(), b.right(), clip.left(), clip.right()));
+            }
+        }
+        assert!(bad.is_empty(), "窗口 {size:?} 字号 {px} 下会话表单有 {} 个图形画到面板左右边界之外：{:#?}", bad.len(), bad.iter().take(6).collect::<Vec<_>>());
+      }
+    }
+}
+
+/// 端口必须与用户名输入框逐像素同款（同宽、同高、同一条上下边线）。
+#[test]
+fn port_field_matches_the_username_field_exactly() {
+    let (ctx, mut app) = new_app();
+    app.overlay = Overlay::NewSession;
+    idle(&ctx, &mut app, 4);
+    let get = |k: &str| app.form_fields.iter().find(|(n, _)| n == k).map(|(_, r)| *r);
+    let p = get("port").expect("应记录端口字段");
+    let u = get("user").expect("应记录用户名字段");
+    assert_eq!(p.top(), u.top(), "上下边线应一致：{p:?} vs {u:?}");
+    assert_eq!(p.bottom(), u.bottom(), "底部应一致");
+    assert!((p.width() - u.width()).abs() <= 0.6, "宽度应一致：{} vs {}", p.width(), u.width());
+    assert!((p.height() - u.height()).abs() <= 0.6, "高度应一致：{} vs {}", p.height(), u.height());
 }

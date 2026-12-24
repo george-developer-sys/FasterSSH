@@ -448,6 +448,45 @@ impl GlassSshApp {
                     }
                 }
             }
+            AppCmd::Copy => {
+                let a = self.active;
+                if let Some(t) = self.tabs.get_mut(a) {
+                    let text = t.term.vt.grid.selected_text();
+                    if text.is_empty() {
+                        self.toast("没有选中内容");
+                    } else {
+                        ctx.copy_text(text);
+                        self.toast("已复制选中文本");
+                    }
+                }
+            }
+            AppCmd::Paste => {
+                let a = self.active;
+                let text = crate::term::view::read_clipboard();
+                if text.is_empty() {
+                    self.toast("剪贴板是空的");
+                } else if let Some(t) = self.tabs.get_mut(a) {
+                    let ts = self.cfg.settings.terminal.clone();
+                    let km = t.term.key_modes();
+                    match crate::term::view::paste_bytes_for(&text, &ts, km) {
+                        Some(bytes) => {
+                            if !bytes.is_empty() {
+                                t.term.send(&bytes);
+                                self.toast("已粘贴");
+                            }
+                        }
+                        None => self.paste_confirm = Some((a, text)),
+                    }
+                }
+            }
+            AppCmd::SelectAll => {
+                let a = self.active;
+                if let Some(t) = self.tabs.get_mut(a) {
+                    let rows = t.term.rows();
+                    t.term.vt.grid.select_all(rows);
+                    self.toast("已全选终端内容");
+                }
+            }
             AppCmd::FontBigger => self.bump_font(ctx, 1.0),
             AppCmd::FontSmaller => self.bump_font(ctx, -1.0),
             AppCmd::FontReset => self.bump_font(ctx, 0.0),
@@ -458,7 +497,11 @@ impl GlassSshApp {
 
     fn bump_font(&mut self, ctx: &egui::Context, delta: f32) {
         let cur = self.cfg.settings.fonts.term_size;
-        self.cfg.settings.fonts.term_size = if delta == 0.0 { 14.0 } else { (cur + delta).clamp(8.0, 48.0) };
+        self.cfg.settings.fonts.term_size = if delta == 0.0 {
+            crate::config::FontSettings::default().term_size
+        } else {
+            (cur + delta).clamp(8.0, 48.0)
+        };
         self.mark_dirty();
         self.refresh_fonts_ctx(ctx);
     }
@@ -1002,6 +1045,7 @@ impl GlassSshApp {
             self.editing_password = self.cfg.secret(&password_key(&self.editing.id)).unwrap_or_default();
             self.editing_passphrase = self.cfg.secret(&passphrase_key(&self.editing.id)).unwrap_or_default();
             self.overlay = Overlay::EditSession;
+            self.form_epoch += 1;
         }
         if let Some(i) = toggle_fav {
             self.cfg.sessions[i].favorite = !self.cfg.sessions[i].favorite;
@@ -1064,10 +1108,15 @@ impl GlassSshApp {
                 // 四个字 + 图标(17) + 左右内边距(24) + 余量，少算图标位会让 268 这种常见宽度误判成放不下
                 let need_new = ui_px * 4.0 + 52.0;
                 let min_connect = ui_px * 2.2 + 34.0;
-                let fits = row_w - gap - need_new >= min_connect;
+                let free = row_w - gap;
+                let half = free * 0.5;
+                let icon_w = (ui_px * 1.5 + 24.0).max(50.0);
+                // 之前「新建会话」取固定的文字宽度下限，多余空间全给「连接」，
+                // 于是拖动侧栏时只有连接在变宽。改成放得下文字就两栏等分，
+                // 两个按钮同速增长；放不下「新建会话」四个字时才退化成纯图标。
+                let fits = half >= need_new && (free - half) >= min_connect;
                 let icon_only_new = !fits;
-                let w_new = if fits { need_new.max(row_w * 0.40) } else { (ui_px * 1.5 + 24.0).max(50.0) };
-                let w_connect = (row_w - gap - w_new).max(56.0);
+                let (w_new, w_connect) = if fits { (half, free - half) } else { (icon_w, (free - icon_w).max(min_connect)) };
                 let b = chrome::button(
                     ui,
                     "连接",
@@ -1108,6 +1157,7 @@ impl GlassSshApp {
             self.editing_password = String::new();
             self.editing_passphrase = String::new();
             self.overlay = Overlay::NewSession;
+            self.form_epoch += 1;
         }
     }
 
@@ -1275,7 +1325,7 @@ impl GlassSshApp {
                     .id_salt(("pane", idx))
                     .layout(Layout::top_down(Align::LEFT)),
             );
-            termview::show(&mut child, &mut term, skin, &self.fonts, &ts, &skin.pal, &ctx, ls, &hk)
+            termview::show(&mut child, &mut term, skin, &self.fonts, &ts, &skin.pal, &ctx, ls, &hk, self.modal_up())
         };
         if outcome.reconnect {
             self.reconnect_tab(idx);
@@ -2005,13 +2055,17 @@ impl GlassSshApp {
                     Pos2::new(rect.right() - mx, rect.bottom() - my),
                 )
             }
-            Overlay::NewSession | Overlay::EditSession => Rect::from_center_size(rect.center(), fit(vec2(560.0, 560.0))),
+            // 高度按窗口给足：560 装不下基础字段（名称/主机/端口/用户名/认证方式/密码/记住密码），
+            // 认证方式会被挤到滚动区外，看起来像「下拉框没了」。
+            Overlay::NewSession | Overlay::EditSession => Rect::from_center_size(rect.center(), fit(vec2(600.0, 760.0))),
             Overlay::EditGroup => Rect::from_center_size(rect.center(), fit(vec2(520.0, 520.0))),
             Overlay::Selector => Rect::from_center_size(rect.center(), fit(vec2(620.0, 460.0))),
             Overlay::None => return,
         };
         // 设置与选择器可以点空处/Esc 关闭；会话与分组表单里可能已经打了字，只允许 Esc。
-        let dismissible = matches!(self.overlay, Overlay::Settings | Overlay::Selector);
+        // 只有命令/配置选择器这种「面板即临时输入」的浮层才允许点空白关闭。
+        // 设置、会话表单、分组表单里可能已经改了东西，点一下外面就关掉是丢数据的操作。
+        let dismissible = matches!(self.overlay, Overlay::Selector);
         if self.modal_scrim(ui, skin, &[panel], "overlay", dismissible) {
             self.overlay = Overlay::None;
             self.focus_terminal();
@@ -2749,6 +2803,7 @@ impl GlassSshApp {
 
     fn session_form(&mut self, ui: &mut Ui, panel: Rect, skin: &Skin) {
         chrome::panel_opaque(ui, panel, skin);
+        self.session_panel_rect = Some(panel);
         let pal = &skin.pal;
         let inner = panel.shrink(22.0);
         let btn_band = 58.0;
@@ -2764,7 +2819,9 @@ impl GlassSshApp {
 
         // 表单直接绑定 self.editing：它就是打开对话框时拷出来的草稿。
         in_rect(ui, "ui12:inner", form_rect, |ui| {
-            ScrollArea::vertical().id_salt("form").auto_shrink([false, false]).show(ui, |ui| {
+            // id 带 form_epoch：每次重新打开表单都是一块全新的滚动状态，
+            // 否则上一轮的滚动位置会把标题顶出视野（字段加了底色后行高变高，更容易撞上）。
+            ScrollArea::vertical().id_salt(("form", self.form_epoch)).auto_shrink([false, false]).show(ui, |ui| {
                 let full = ui.available_width();
                 ui.label(
                     WidgetText::from(if self.edit_target.is_some() { "编辑会话" } else { "新建会话" })
@@ -2789,14 +2846,25 @@ impl GlassSshApp {
                     ui.spacing_mut().item_spacing = vec2(12.0, 0.0);
                     let col = (full - 12.0) * 0.5;
                     ui.vertical(|ui| {
-                        ui.label(WidgetText::from("端口").color(pal.text_dim).size(prism::text::CAPTION));
-                        let mut port = self.editing.port as i32;
-                        let pr = ui.add_sized(
-                            vec2(col, field_h - 18.0),
-                            egui::DragValue::new(&mut port).range(1..=65535).speed(1),
-                        );
-                        self.editing.port = port.clamp(1, 65535) as u16;
-                        fields.push(("port".into(), pr.rect));
+                        // 端口走与「用户名」完全相同的那一个 ftext 调用路径
+                        // （标签也由 ftext 画，别再自己加一遍，否则字段会被顶下去 16px）。
+                        // 之前用 DragValue 自己铺底，同一个 field_h 算出来的实际高度
+                        // 差 6.6px（36.7 vs 43.3），两个并排的框一眼就不一样高。
+                        if self.port_draft_for != self.editing.id {
+                            self.port_draft_for = self.editing.id.clone();
+                            self.port_draft = self.editing.port.to_string();
+                        }
+                        let (rp, ch) = ftext(ui, skin, "端口", &mut self.port_draft, col, true, field_h);
+                        if ch {
+                            let digits: String = self.port_draft.chars().filter(|c| c.is_ascii_digit()).take(5).collect();
+                            if let Ok(v) = digits.parse::<u16>() {
+                                if v >= 1 {
+                                    self.editing.port = v;
+                                }
+                            }
+                            self.port_draft = digits;
+                        }
+                        fields.push(("port".into(), rp));
                     });
                     ui.vertical(|ui| {
                         let (ru, _) = ftext(ui, skin, "用户名", &mut self.editing.user, col, true, field_h);
@@ -2937,12 +3005,17 @@ impl GlassSshApp {
                     self.icon_browser(ui, &mut draft, skin);
                     self.editing.icon = draft;
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
                         ui.label(WidgetText::from("选择器权重").color(pal.text_dim).size(prism::text::CAPTION));
                         let mut wt = self.editing.weight;
-                        ui.add(egui::DragValue::new(&mut wt).range(-100..=100));
+                        let slot = field_slot(ui, skin, 96.0, field_h);
+                        let wr = ui.put(slot, egui::DragValue::new(&mut wt).range(-100..=100));
+                        if wr.has_focus() {
+                            input_frame(ui, &wr, skin);
+                        }
                         self.editing.weight = wt;
+                        fields.push(("weight".into(), slot));
                         let mut tpl = self.editing.is_template;
                         if fcheck(ui, &mut tpl, "作为模板（不在列表里显示）", px) {
                             self.editing.is_template = tpl;
@@ -3125,26 +3198,34 @@ impl GlassSshApp {
 
                     fsub(ui, pal, "连接时序、登录脚本与算法偏好");
                     ui.label(WidgetText::from("连接时序（0 = 用全局设置）").color(pal.text_dim).size(prism::text::CAPTION));
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
-                        ui.label(WidgetText::from("握手超时").color(pal.text_dim).size(prism::text::CAPTION));
-                        let mut rt = self.editing.ready_timeout_ms as i64;
-                        ui.add(egui::DragValue::new(&mut rt).range(0..=600_000i64).speed(500).suffix(" ms"))
-                            .on_hover_text("Tabby: readyTimeout —— 连接与握手等待上限");
-                        self.editing.ready_timeout_ms = rt.max(0) as u64;
-                        ui.add_space(12.0);
-                        ui.label(WidgetText::from("保活间隔").color(pal.text_dim).size(prism::text::CAPTION));
-                        let mut ki = self.editing.keepalive_interval_ms as i64;
-                        ui.add(egui::DragValue::new(&mut ki).range(0..=3_600_000i64).speed(1000).suffix(" ms"))
-                            .on_hover_text("Tabby: keepaliveInterval");
-                        self.editing.keepalive_interval_ms = ki.max(0) as u64;
-                        ui.add_space(12.0);
-                        ui.label(WidgetText::from("保活失败次数").color(pal.text_dim).size(prism::text::CAPTION));
-                        let mut kc = self.editing.keepalive_count_max as i64;
-                        ui.add(egui::DragValue::new(&mut kc).range(0..=100i64).suffix(" 次"))
-                            .on_hover_text("Tabby: keepaliveCountMax，0 = 默认 3");
-                        self.editing.keepalive_count_max = kc.max(0) as u32;
-                    });
+                    // 三个字段各占一行。之前是「标签 + 固定宽度输入框」并排三组塞进
+                    // horizontal_wrapped，而 field_slot 用的是固定像素宽度，
+                    // 窄面板下 wrapped 不会替我收缩它，最后一个字段整块画到面板外面。
+                    // 纵向排列从根上不存在横向溢出。
+                    let tw = full.min(240.0);
+                    let mut rt = self.editing.ready_timeout_ms as i64;
+                    ui.label(WidgetText::from("握手超时 (ms)").color(pal.text_dim).size(prism::text::CAPTION2));
+                    let s1 = field_slot(ui, skin, tw, field_h);
+                    ui.put(s1, egui::DragValue::new(&mut rt).range(0..=600_000i64).speed(500))
+                        .on_hover_text("Tabby: readyTimeout —— 连接与握手等待上限");
+                    self.editing.ready_timeout_ms = rt.max(0) as u64;
+                    fields.push(("ready_timeout".into(), s1));
+                    ui.add_space(4.0);
+                    let mut ki = self.editing.keepalive_interval_ms as i64;
+                    ui.label(WidgetText::from("保活间隔 (ms)").color(pal.text_dim).size(prism::text::CAPTION2));
+                    let s2 = field_slot(ui, skin, tw, field_h);
+                    ui.put(s2, egui::DragValue::new(&mut ki).range(0..=3_600_000i64).speed(1000))
+                        .on_hover_text("Tabby: keepaliveInterval");
+                    self.editing.keepalive_interval_ms = ki.max(0) as u64;
+                    fields.push(("keepalive_interval".into(), s2));
+                    ui.add_space(4.0);
+                    let mut kc = self.editing.keepalive_count_max as i64;
+                    ui.label(WidgetText::from("保活失败次数").color(pal.text_dim).size(prism::text::CAPTION2));
+                    let s3 = field_slot(ui, skin, tw, field_h);
+                    ui.put(s3, egui::DragValue::new(&mut kc).range(0..=100i64))
+                        .on_hover_text("Tabby: keepaliveCountMax，0 = 默认 3");
+                    self.editing.keepalive_count_max = kc.max(0) as u32;
+                    fields.push(("keepalive_count".into(), s3));
                     ui.add_space(8.0);
                     ui.label(WidgetText::from("登录脚本（匹配输出后自动输入）").color(pal.text_dim).size(prism::text::CAPTION));
                     let mut del_script: Option<usize> = None;
@@ -3280,7 +3361,30 @@ fn fsub(ui: &mut Ui, pal: &Palette, title: &str) {
     ui.add_space(3.0);
 }
 
-/// 标签在上、输入框在下。返回输入框矩形（审计缝要用）。
+/// egui 0.38 的 `DragValue` 与 `ComboBox` **自己不画任何背景**
+/// （源码里没有 rect_filled / bg_fill，只画文字和箭头），所以直接放进表单就是「没有边框」。
+/// 这里补一层字段底 + 发丝描边，与 `chrome::field_frame` 完全同款。
+pub(crate) fn field_plate(ui: &Ui, rect: Rect, skin: &Skin) {
+    let g = skin.glass_pill();
+    let p = ui.painter();
+    p.rect_filled(rect, skin.r_field(), g.tint);
+    p.rect_stroke(
+        rect,
+        skin.r_field(),
+        Stroke::new(prism::m::HAIRLINE, with_alpha(g.edge, g.edge_a.max(0.18))),
+        StrokeKind::Inside,
+    );
+}
+
+/// 表单里**唯一**的尺寸来源：占好一块字段矩形、画好底，控件再由调用方放进去。
+/// `ftext` 也走这里，这样文本框、数字框的外框尺寸完全一致
+/// （之前 TextEdit 自带 Frame 算出来的高度与这里差 6.6px，同一表单里高低不齐）。
+pub(crate) fn field_slot(ui: &mut Ui, skin: &Skin, width: f32, height: f32) -> Rect {
+    let (rect, _) = ui.allocate_exact_size(vec2(width.max(48.0), height.max(24.0)), Sense::hover());
+    field_plate(ui, rect, skin);
+    rect
+}
+
 fn ftext(
     ui: &mut Ui,
     skin: &Skin,
@@ -3293,19 +3397,19 @@ fn ftext(
     let pal = &skin.pal;
     ui.label(WidgetText::from(label).color(pal.text_dim).size(prism::text::CAPTION));
     let font = if mono { FontSel::mono(ui) } else { FontSel::body(ui) };
-    let w = width.max(48.0);
-    let r = ui.add(
+    let rect = field_slot(ui, skin, width, h);
+    let r = ui.put(
+        rect,
         egui::TextEdit::singleline(value)
-            .desired_width(w)
-            .min_size(vec2(w, (h - 18.0).max(18.0)))
+            .desired_width((rect.width() - 24.0).max(20.0))
             .align(egui::Align2::LEFT_CENTER)
-            .frame(chrome::field_frame(skin))
+            .frame(egui::Frame::NONE)
             .font(font),
     );
     if r.has_focus() {
         input_frame(ui, &r, skin);
     }
-    (r.rect, r.changed())
+    (rect, r.changed())
 }
 
 /// 字号与标签一致的复选框。

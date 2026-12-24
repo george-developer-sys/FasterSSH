@@ -277,6 +277,8 @@ pub fn field_h(px: f32) -> f32 {
     (px * 1.62 + 14.0).clamp(34.0, 56.0)
 }
 
+/// `field_frame` 的上下内边距之和（`Margin::symmetric(12, 8)`）。
+
 /// 胶囊输入框的统一外观（底色 / 描边 / 圆角 / 内边距）。
 ///
 /// 注意：egui 0.38 的 `TextEdit` 一旦设了 `frame`，`margin()` 就会被忽略，
