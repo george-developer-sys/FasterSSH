@@ -1016,6 +1016,11 @@ impl GlassSshApp {
         };
         let mut s = session.clone();
         s.local_shell = kind.id().to_string();
+        // 配置文件没写起始目录时回落到「设置 → 本机终端」里的全局目录，
+        // 之前全局 cwd 只在 open_local 里生效，从配置文件打开就被静默忽略。
+        if s.cwd.trim().is_empty() {
+            s.cwd = self.cfg.settings.local.cwd.trim().to_string();
+        }
         if s.name.is_empty() {
             s.name = kind.label().to_string();
         }
@@ -1074,6 +1079,10 @@ impl GlassSshApp {
                 t.term.attach(control, rx);
                 t.term.login_scripts = Vec::new();
                 t.term.scripts_fired = Vec::new();
+                // cmd.exe 不认 Ctrl+L（那是 readline/PSReadLine 的绑定），
+                // 右键菜单的「清屏」对它必须发 cls + 回车；其余 shell 用 Ctrl+L。
+                t.term.clear_sequence =
+                    Some(if kind == ShellKind::Cmd { b"cls\r".to_vec() } else { vec![0x0c] });
                 t.session = session.clone();
                 t.session.local_shell = kind.id().to_string();
                 t.preview = false;
@@ -2388,7 +2397,14 @@ impl GlassSshApp {
 
     /// 会话加上所在分组（含父链）的默认值。
     pub fn effective_session(&self, index: usize) -> Option<Session> {
-        self.cfg.sessions.get(index).map(|s| crate::config::apply_group_defaults(&self.cfg.groups, s))
+        self.cfg.sessions.get(index).map(|s| {
+            let mut eff = crate::config::apply_group_defaults(&self.cfg.groups, s);
+            // 组继承完仍然是 0 才落到全局默认端口，顺序不能反
+            if eff.port == 0 {
+                eff.port = self.cfg.settings.ssh.default_port.max(1);
+            }
+            eff
+        })
     }
 
     /// Tabby 的 “Open all in group”。
@@ -2638,7 +2654,7 @@ impl GlassSshApp {
 }
 
 fn tuning_of(g: &ChromeSettings) -> ChromeTuning {
-    ChromeTuning { corner: g.corner, style: g.style, glass: g.glass }
+    ChromeTuning { corner: g.corner, style: g.style, glass: g.glass, animation: g.animation }
 }
 
 pub fn pick_spec_pub(cfg: &AppConfig, id: &str) -> ThemeSpec {

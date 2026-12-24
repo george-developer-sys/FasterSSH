@@ -102,7 +102,7 @@ pub fn show(
         // Tabby: focusFollowsMouse —— 悬停即接管键盘
         term.want_focus = true;
     }
-    if term.want_focus || resp.clicked() || resp.drag_started() {
+    if !locked && (term.want_focus || resp.clicked() || resp.drag_started()) {
         term.want_focus = false;
         resp.request_focus();
     }
@@ -169,7 +169,7 @@ pub fn show(
             out.reconnect = true;
         }
     }
-    if focused && !term.reconnect_offer {
+    if focused && !locked && !term.reconnect_offer {
         let events = ctx.input(|i| i.events.clone());
         for ev in events {
             match ev {
@@ -285,10 +285,13 @@ pub fn show(
     // 「点在外面就清空选区」的分支会直接把刚选中的内容抹掉——表现就是
     // 「稍微出界拖动就断，选字特别卡顿」。改成：按住不放期间不看边界，
     // 只把算出来的行列夹回可视网格。
-    let dragging = resp.is_pointer_button_down_on();
-    let hover = ctx
-        .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
-        .filter(|pp| pp.is_finite() && (dragging || rect.contains(*pp)));
+    let dragging = !locked && resp.is_pointer_button_down_on();
+    let hover = if locked {
+        None
+    } else {
+        ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
+            .filter(|pp| pp.is_finite() && (dragging || rect.contains(*pp)))
+    };
     let break_chars: Vec<char> = ts.word_chars.chars().collect();
 
     if let Some(pp) = hover {
@@ -349,22 +352,32 @@ pub fn show(
                 grid.select(Some(Selection { anchor: sel.anchor, focus, kind: sel.kind }));
             }
         }
-        if resp.drag_stopped() && ts.copy_on_select {
-            let t = grid.selected_text();
-            if !t.is_empty() {
-                out.clipboard = Some(t);
-            }
-        }
     } else if resp.clicked() && grid.selection.is_some() {
         grid.select(None);
+    }
+    // 选中即复制。之前这段嵌在 `hover` 块里判 `drag_stopped`：
+    // 松手时指针一旦出界就整个跳过，双击选词、三击选行也根本不复制，
+    // 实测这个设置项形同不存在。改成「主键释放且选区非空」，与指针位置无关。
+    let primary_released = ctx.input(|i| i.pointer.button_released(egui::PointerButton::Primary));
+    if !locked && ts.copy_on_select && primary_released {
+        let t = grid.selected_text();
+        if !t.is_empty() {
+            out.clipboard = Some(t);
+        }
     }
 
     // ---- 右键 / 中键（Tabby: rightClick、pasteOnMiddleClick）-----------
     // Windows 上 Tabby 默认把右键当作“粘贴”，有选区时才走菜单。
-    if ctx.input(|i| i.pointer.button_released(egui::PointerButton::Secondary)) {
+    // right_click_consumed 决定后面还弹不弹右键菜单：之前两个都会触发，
+    // 于是设成“直接粘贴”时右键既粘了又弹菜单。
+    let mut right_click_consumed = false;
+    // 必须指针确实在本终端矩形内：之前只判「本帧有右键释放」，
+    // 于是在侧栏、标签栏、甚至设置面板上点右键都会往终端里粘贴。
+    if !locked && hover.is_some() && ctx.input(|i| i.pointer.button_released(egui::PointerButton::Secondary)) {
         let has_sel = grid.selection.is_some();
         match (ts.right_click, has_sel) {
             (crate::config::RightClickAction::Clipboard, false) => {
+                right_click_consumed = true;
                 let text = read_clipboard();
                 if !text.is_empty() {
                     match paste_bytes_for(&text, ts, key_modes) {
@@ -380,6 +393,8 @@ pub fn show(
         }
     }
     if ts.paste_on_middle_click
+        && !locked
+        && hover.is_some()
         && ctx.input(|i| i.pointer.button_released(egui::PointerButton::Middle))
     {
         let text = read_clipboard();
@@ -440,6 +455,8 @@ pub fn show(
 
     // ---- 右键菜单 --------------------------------------------------
     let mut do_clear = false;
+    let menu_allowed = !locked && !right_click_consumed;
+    if menu_allowed {
     resp.clone().context_menu(|ui| {
         if ui.button(skin.icons.copy() + " 复制").clicked() {
             let t = grid.selected_text();
@@ -460,6 +477,7 @@ pub fn show(
             ui.close();
         }
     });
+    }
     if do_clear {
         // 连着远端 → 发 Ctrl+L 让它自己清屏重画提示符（等同手敲 clear）；
         // 只有本机预览才在本地抹网格。逻辑集中在 Term::clear_screen / clear_via_remote。

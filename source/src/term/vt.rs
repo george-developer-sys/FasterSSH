@@ -88,7 +88,11 @@ impl Vt {
 
     pub fn reset(&mut self) {
         let (cols, rows, sb) = (self.grid.cols, self.grid.rows, self.grid.max_scrollback);
+        // auto_scroll 是用户设置而不是终端状态：Grid::new 会把它打回硬编码的 true，
+        // 于是「输出时自动贴底 = 关」在任何一次重连 / RIS / DECSTR 之后静默失效。
+        let auto = self.grid.auto_scroll;
         self.grid = Grid::new(cols, rows, sb);
+        self.grid.auto_scroll = auto;
     }
 }
 
@@ -472,7 +476,9 @@ impl Perform for Handler<'_> {
             'p' if intermediates.first() == Some(&b'!') => {
                 // DECSTR 软复位
                 let (c, r, sb) = (self.grid.cols, self.grid.rows, self.grid.max_scrollback);
+                let auto = self.grid.auto_scroll;
                 *self.grid = Grid::new(c, r, sb);
+                self.grid.auto_scroll = auto;
             }
             'r' => {
                 let top = Self::p(params, 0, 1);
@@ -514,7 +520,9 @@ impl Perform for Handler<'_> {
             (None, b'M') => self.grid.reverse_index(),
             (None, b'c') => {
                 let (c, r, sb) = (self.grid.cols, self.grid.rows, self.grid.max_scrollback);
+                let auto = self.grid.auto_scroll;
                 *self.grid = Grid::new(c, r, sb);
+                self.grid.auto_scroll = auto;
                 *self.gl_dec = false;
                 *self.gr_dec = false;
                 *self.g_dec = [false; 4];

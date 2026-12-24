@@ -85,6 +85,24 @@ pub(crate) fn frame_bounds(ctx: &Context, app: &mut GlassSshApp, size: Vec2) -> 
     pairs
 }
 
+/// 跑一帧并把 FullOutput 交回调用方：`ctx.output()` 读不到本帧的
+/// `OutputCommand`（run 之后就被移交给 FullOutput 了），要验复制等行为
+/// 必须直接看返回值。
+pub(crate) fn step_out(ctx: &Context, app: &mut GlassSshApp, events: Vec<Event>) -> egui::FullOutput {
+    let t = CLOCK.with(|c| {
+        let v = c.get();
+        c.set(v + 1.0 / 60.0);
+        v
+    });
+    let mut raw = RawInput::default();
+    raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(W, H)));
+    raw.time = Some(t);
+    raw.events = events;
+    let mut out = ctx.run_ui(raw, |ui| app.root(ui));
+    out.textures_delta.clear();
+    out
+}
+
 pub(crate) fn idle(ctx: &Context, app: &mut GlassSshApp, n: usize) {
     for _ in 0..n {
         step(ctx, app, vec![]);
@@ -2222,4 +2240,35 @@ fn port_field_matches_the_username_field_exactly() {
     assert_eq!(p.bottom(), u.bottom(), "底部应一致");
     assert!((p.width() - u.width()).abs() <= 0.6, "宽度应一致：{} vs {}", p.width(), u.width());
     assert!((p.height() - u.height()).abs() <= 0.6, "高度应一致：{} vs {}", p.height(), u.height());
+}
+
+/// 「控件动画」开关必须真的影响渲染层。
+/// 之前它只存在于 config 里，ChromeTuning 连这个字段都没有，20 处动画照跑。
+#[test]
+fn animation_switch_reaches_the_render_layer() {
+    let (ctx, mut app) = new_app();
+    app.cfg.settings.chrome.animation = false;
+    app.refresh_theme(&ctx);
+    assert!(!app.skin.t.animation, "设置值要传到 Skin.tuning，否则渲染层读不到");
+    let s = app.skin.clone();
+    // 关掉动画后 anim() 直接返回目标值，不做时间插值
+    assert_eq!(s.anim(&ctx, egui::Id::unique("probe-anim"), 1.0, 0.2), 1.0);
+    assert_eq!(s.anim(&ctx, egui::Id::unique("probe-anim2"), 0.0, 0.2), 0.0);
+
+    app.cfg.settings.chrome.animation = true;
+    app.refresh_theme(&ctx);
+    assert!(app.skin.t.animation);
+}
+
+/// 「输出时自动回到最新一行」必须真的同步进网格。
+#[test]
+fn auto_scroll_setting_reaches_the_grid() {
+    let (ctx, mut app) = new_app();
+    app.cfg.settings.terminal.auto_scroll = false;
+    app.refresh_theme(&ctx);
+    let tab = app.active;
+    // 新建的终端要带上设置值（之前 Grid 永远是硬编码的 true）
+    let t = Term::new(100, 30, &app.cfg.settings.terminal);
+    assert!(!t.vt.grid.auto_scroll, "Term::new 要把设置同步到网格");
+    let _ = (tab, &ctx);
 }

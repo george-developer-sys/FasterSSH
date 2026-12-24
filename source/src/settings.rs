@@ -1117,6 +1117,9 @@ impl GlassSshApp {
             self.mark_dirty();
             for tab in &mut self.tabs {
                 tab.term.vt.grid.set_scrollback_limit(t.scrollback);
+                // 这些是每帧都要读的，改完立刻同步到已存在的终端，
+                // 不用等重开标签才生效。
+                tab.term.vt.grid.auto_scroll = t.auto_scroll;
                 tab.term.invalidate();
             }
         }
@@ -1176,6 +1179,16 @@ impl GlassSshApp {
             }
             c |= text_row(ui, skin, "known_hosts（留空 = ~/.ssh/known_hosts）", &mut s.known_hosts, w - 70.0, true);
             c |= chk(ui, "校验主机密钥（关闭后不再弹指纹确认，仅建议在受控内网使用）", &mut s.verify_host_keys);
+            if !s.verify_host_keys {
+                // 这个开关会在 check_server_key 最顶端直接 return，
+                // 于是上面的「主机密钥模式」整个失效，连「密钥已变更」的中间人告警也不报了。
+                // 之前 UI 上毫不提示，用户以为两种设置互相独立。
+                ui.label(
+                    WidgetText::from("注意：关闭校验后，上面的「主机密钥模式」不再起作用，known_hosts 不查也不写，服务器密钥被替换时不会有任何警告。")
+                        .color(pal.err)
+                        .size(prism::text::CAPTION2),
+                );
+            }
             ui.label(
                 WidgetText::from(format!(
                     "当前文件：{}  ·  口令存储：{}",

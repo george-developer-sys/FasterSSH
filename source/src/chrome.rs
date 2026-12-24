@@ -163,6 +163,17 @@ impl Skin {
         Skin { pal, t, icons }
     }
 
+    /// 状态动画（hover / pressed / selected / focus 的淡入淡出）。
+    /// 设置里的「控件动画」关掉后直接返回目标值：之前这个开关是纯摆设，
+    /// 全代码里没有任何地方读它，20 处动画一律照跑。
+    pub fn anim(&self, ctx: &egui::Context, id: egui::Id, target: f32, dt: f32) -> f32 {
+        if self.t.animation {
+            ctx.animate_value_with_time(id, target, dt)
+        } else {
+            target
+        }
+    }
+
     /// 用户设定的圆角档位，收敛到 prism 的刻度上。
     fn tier(&self) -> f32 {
         self.t.corner.clamp(0.0, 28.0)
@@ -516,9 +527,9 @@ pub fn button(ui: &mut Ui, text: &str, opts: &UiButton, s: &Skin) -> Response {
     let sense = if opts.enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
 
-    let hover = ui.ctx().animate_value_with_time(id.with("h"), if resp.hovered() && opts.enabled { 1.0 } else { 0.0 }, 0.16);
-    let press = ui.ctx().animate_value_with_time(id.with("p"), if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }, 0.10);
-    let focus = ui.ctx().animate_value_with_time(id.with("f"), if resp.has_focus() { 1.0 } else { 0.0 }, 0.15);
+    let hover = s.anim(ui.ctx(), id.with("h"), if resp.hovered() && opts.enabled { 1.0 } else { 0.0 }, 0.16);
+    let press = s.anim(ui.ctx(), id.with("p"), if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }, 0.10);
+    let focus = s.anim(ui.ctx(), id.with("f"), if resp.has_focus() { 1.0 } else { 0.0 }, 0.15);
 
     // iOS 的按压是整体缩一点，不位移。
     let r = rect.shrink(1.2 * press);
@@ -605,8 +616,8 @@ pub enum WinButton {
 pub fn win_button(ui: &mut Ui, id: Id, glyph: &str, kind: WinButton, height: f32, s: &Skin) -> Response {
     let pal = &s.pal;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(46.0, height.max(30.0)), Sense::click());
-    let hover = ui.ctx().animate_value_with_time(id.with("h"), if resp.hovered() { 1.0 } else { 0.0 }, 0.12);
-    let press = ui.ctx().animate_value_with_time(id.with("p"), if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }, 0.08);
+    let hover = s.anim(ui.ctx(), id.with("h"), if resp.hovered() { 1.0 } else { 0.0 }, 0.12);
+    let press = s.anim(ui.ctx(), id.with("p"), if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }, 0.08);
     let p = ui.painter();
     let close = matches!(kind, WinButton::Close);
     if close {
@@ -635,8 +646,8 @@ pub fn icon_button(ui: &mut Ui, id_salt: &str, glyph: &str, size: f32, s: &Skin)
     let pal = &s.pal;
     let id = ui.scope_id().with(("iconbtn", id_salt));
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-    let hover = ui.ctx().animate_value_with_time(id, if resp.hovered() { 1.0 } else { 0.0 }, 0.14);
-    let press = ui.ctx().animate_value_with_time(id.with("p"), if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }, 0.1);
+    let hover = s.anim(ui.ctx(), id, if resp.hovered() { 1.0 } else { 0.0 }, 0.14);
+    let press = s.anim(ui.ctx(), id.with("p"), if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }, 0.1);
     let p = ui.painter();
     let r = rect.shrink(1.0 + 1.5 * press);
     let a = prism::state::HOVER * hover + prism::state::PRESSED * press;
@@ -646,7 +657,7 @@ pub fn icon_button(ui: &mut Ui, id_salt: &str, glyph: &str, size: f32, s: &Skin)
     let color = mix(pal.text_dim, pal.text_strong, hover.max(press));
     let g = p.layout_no_wrap(glyph.to_string(), s.icons.font(size * 0.46), color);
     p.galley(Pos2::new(rect.center().x - g.size().x / 2.0, rect.center().y - g.size().y / 2.0), g, color);
-    let focus = ui.ctx().animate_value_with_time(id.with("f"), if resp.has_focus() { 1.0 } else { 0.0 }, 0.15);
+    let focus = s.anim(ui.ctx(), id.with("f"), if resp.has_focus() { 1.0 } else { 0.0 }, 0.15);
     focus_ring(p, rect, s.r_pill(), s, focus);
     resp
 }
@@ -681,10 +692,10 @@ pub fn nav_item(
     };
     let width = (ui.available_width() - reserve).max(60.0);
     let (rect, resp) = ui.allocate_at_least(Vec2::new(width, height), Sense::click());
-    let hover = ui.ctx().animate_value_with_time(id.with("h"), if resp.hovered() && !selected { 1.0 } else { 0.0 }, 0.15);
-    let sel = ui.ctx().animate_value_with_time(id.with("s"), if selected { 1.0 } else { 0.0 }, 0.22);
-    let press = ui.ctx().animate_value_with_time(id.with("p"), if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }, 0.1);
-    let focus = ui.ctx().animate_value_with_time(id.with("f"), if resp.has_focus() { 1.0 } else { 0.0 }, 0.15);
+    let hover = s.anim(ui.ctx(), id.with("h"), if resp.hovered() && !selected { 1.0 } else { 0.0 }, 0.15);
+    let sel = s.anim(ui.ctx(), id.with("s"), if selected { 1.0 } else { 0.0 }, 0.22);
+    let press = s.anim(ui.ctx(), id.with("p"), if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }, 0.1);
+    let focus = s.anim(ui.ctx(), id.with("f"), if resp.has_focus() { 1.0 } else { 0.0 }, 0.15);
     let p = ui.painter();
     let radius = s.r_row();
 
@@ -775,8 +786,8 @@ pub fn segmented(ui: &mut Ui, id: Id, labels: &[&str], selected: usize, s: &Skin
         x += w;
         let resp = ui.interact(r, id.with(i), Sense::click());
         let active = i == selected;
-        let t = ui.ctx().animate_value_with_time(id.with(("seg", i)), if active { 1.0 } else { 0.0 }, 0.18);
-        let hover = ui.ctx().animate_value_with_time(id.with(("hov", i)), if resp.hovered() && !active { 1.0 } else { 0.0 }, 0.14);
+        let t = s.anim(ui.ctx(), id.with(("seg", i)), if active { 1.0 } else { 0.0 }, 0.18);
+        let hover = s.anim(ui.ctx(), id.with(("hov", i)), if resp.hovered() && !active { 1.0 } else { 0.0 }, 0.14);
         if t > 0.01 {
             p.add(
                 Shadow { offset: [0, 1], blur: 5, spread: 0, color: with_alpha(pal.shadow, 0.22 * t) }
@@ -832,9 +843,9 @@ pub fn tab_item(
     let g = ui.painter().layout_no_wrap(title.to_string(), title_font.clone(), pal.text);
     let w = (g.size().x + lead + close_w + opt_w + 8.0).min(max_width);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
-    let hover = ui.ctx().animate_value_with_time(id.with("h"), if resp.hovered() && !selected { 1.0 } else { 0.0 }, 0.15);
-    let sel = ui.ctx().animate_value_with_time(id.with("s"), if selected { 1.0 } else { 0.0 }, 0.2);
-    let focus = ui.ctx().animate_value_with_time(id.with("f"), if resp.has_focus() { 1.0 } else { 0.0 }, 0.15);
+    let hover = s.anim(ui.ctx(), id.with("h"), if resp.hovered() && !selected { 1.0 } else { 0.0 }, 0.15);
+    let sel = s.anim(ui.ctx(), id.with("s"), if selected { 1.0 } else { 0.0 }, 0.2);
+    let focus = s.anim(ui.ctx(), id.with("f"), if resp.has_focus() { 1.0 } else { 0.0 }, 0.15);
     let p = ui.painter();
     let r = rect.shrink(2.0);
     // 未选中的标签同样要被胶囊框包裹：一层很淡的底 + 发丝描边。
@@ -925,7 +936,7 @@ pub fn tab_item(
         // 命中区撑满行高：原来只有 20×20 且与关闭按钮相隔 2px，小手指很容易点错。
         let or = Rect::from_min_size(Pos2::new(r.right() - btn - close_w, r.top()), Vec2::new(btn, r.height()));
         let oresp = ui.interact(or, id.with("options"), Sense::click());
-        let oh = ui.ctx().animate_value_with_time(id.with("oh"), if oresp.hovered() { 1.0 } else { 0.0 }, 0.12);
+        let oh = s.anim(ui.ctx(), id.with("oh"), if oresp.hovered() { 1.0 } else { 0.0 }, 0.12);
         p.rect_filled(or.shrink(btn * 0.18), s.r_pill(), with_alpha(pal.text, prism::state::HOVER * oh + prism::state::PRESSED * oh));
         let og = p.layout_no_wrap(s.icons.more(), s.icons.font(px * 0.85), mix(pal.text_faint, pal.text, oh.max(sel)));
         p.galley(Pos2::new(or.center().x - og.size().x / 2.0, or.center().y - og.size().y / 2.0), og, mix(pal.text_faint, pal.text, oh.max(sel)));
@@ -934,7 +945,7 @@ pub fn tab_item(
     if closable {
         let cr = Rect::from_min_size(Pos2::new(r.right() - btn, r.top()), Vec2::new(btn, r.height()));
         let cresp = ui.interact(cr, id.with("close"), Sense::click());
-        let ch = ui.ctx().animate_value_with_time(id.with("ch"), if cresp.hovered() { 1.0 } else { 0.0 }, 0.12);
+        let ch = s.anim(ui.ctx(), id.with("ch"), if cresp.hovered() { 1.0 } else { 0.0 }, 0.12);
         p.rect_filled(cr.shrink(btn * 0.18), s.r_pill(), with_alpha(pal.text, prism::state::HOVER * ch + prism::state::PRESSED * ch));
         let xg = p.layout_no_wrap(s.icons.close(), s.icons.font(px * 0.72), mix(pal.text_faint, pal.text, ch));
         p.galley(Pos2::new(cr.center().x - xg.size().x / 2.0, cr.center().y - xg.size().y / 2.0), xg, mix(pal.text_faint, pal.text, ch));
@@ -954,7 +965,7 @@ pub fn thin_scrollbar(ui: &mut Ui, id: Id, track: Rect, from: f32, to: f32, s: &
         Pos2::new(x + width, track.top() + track.height() * to.max(from + 0.04)),
     );
     let resp = ui.interact(thumb.expand(4.0), id.with("scrollbar"), Sense::drag());
-    let hover = ui.ctx().animate_value_with_time(id.with("sh"), if resp.hovered() || resp.dragged() { 1.0 } else { 0.0 }, 0.15);
+    let hover = s.anim(ui.ctx(), id.with("sh"), if resp.hovered() || resp.dragged() { 1.0 } else { 0.0 }, 0.15);
     ui.painter().rect_filled(thumb, CornerRadius::same(99), mix(pal.scrollbar, pal.scrollbar_hover, hover));
     if resp.dragged() {
         resp.interact_pointer_pos().map(|pp| ((pp.y - track.top()) / track.height()).clamp(0.0, 1.0))

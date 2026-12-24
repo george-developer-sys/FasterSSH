@@ -220,3 +220,229 @@ fn tab_is_sent_exactly_once_for_completion() {
     }
     assert_eq!(got, b"\t", "Tab 应当且只应当发一个 0x09，实际 {got:?}");
 }
+
+/// 剪贴板是整个系统的共享状态，涉及它的用例必须串行，
+/// 否则并行跑会互相污染（一条写单行、另一条写多行，断言就会随机翻转）。
+static CLIPBOARD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 复制是否真的发出，看 egui 的 OutputCommand::CopyText。
+fn copied_texts(ctx: &egui::Context) -> Vec<String> {
+    ctx.output(|o| {
+        o.commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+/// 「选中即复制到剪贴板」必须真的生效。之前这段嵌在 `hover` 块里判 `drag_stopped`，
+/// 松手时指针一出终端边界就整个跳过，双击选词、三击选行也根本不复制。
+#[test]
+fn copy_on_select_actually_copies() {
+    use crate::tests_ui::{new_app, step_out};
+    use egui::{Event, Modifiers, PointerButton};
+    let (ctx, mut app) = new_app();
+    let tab = app.active;
+    app.cfg.settings.terminal.copy_on_select = true;
+    app.tabs[tab].term.vt.feed(b"alpha beta gamma\r\n");
+    for _ in 0..3 {
+        step_out(&ctx, &mut app, vec![]);
+    }
+    let m = app.fonts.metrics;
+    let pad = app.cfg.settings.terminal.padding;
+    let area = app.pane_rects.iter().find(|(i, _)| *i == tab).map(|(_, r)| *r).unwrap();
+    let origin = area.min + egui::vec2(pad, pad);
+    let from = origin + egui::vec2(m.advance * 1.0, m.cell_h * 0.5);
+    let to = origin + egui::vec2(m.advance * 10.0, m.cell_h * 0.5);
+    app.tabs[tab].term.vt.grid.select(None);
+    let _ = step_out(
+        &ctx,
+        &mut app,
+        vec![
+            Event::PointerMoved(from),
+            Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+        ],
+    );
+    let _ = step_out(&ctx, &mut app, vec![Event::PointerMoved(from + egui::vec2(m.advance, 0.0))]);
+    let _ = step_out(&ctx, &mut app, vec![Event::PointerMoved(to)]);
+    let out = step_out(
+        &ctx,
+        &mut app,
+        vec![Event::PointerMoved(to), Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }],
+    );
+    let copied: Vec<String> = out
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(copied.iter().any(|t| t.contains("pha")), "拖选松手应自动复制，实际 {copied:?}");
+}
+
+/// 右键设成「直接粘贴剪贴板」且没有选区时：只粘贴，不再同时弹出右键菜单。
+#[test]
+fn right_click_paste_does_not_also_open_menu() {
+    use crate::config::RightClickAction;
+    use crate::tests_ui::{new_app, step_out};
+    use egui::{Event, Modifiers, PointerButton, Shape};
+    let (ctx, mut app) = new_app();
+    let tab = app.active;
+    app.cfg.settings.terminal.right_click = RightClickAction::Clipboard;
+    let _g = CLIPBOARD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if arboard::Clipboard::new().and_then(|mut c| c.set_text("fasterzz-probe".to_string())).is_err() {
+        eprintln!("SKIP 本机剪贴板不可写");
+        return;
+    }
+    app.tabs[tab].term.vt.grid.select(None);
+    for _ in 0..3 {
+        step_out(&ctx, &mut app, vec![]);
+    }
+    let area = app.pane_rects.iter().find(|(i, _)| *i == tab).map(|(_, r)| *r).unwrap();
+    let at = area.center();
+    let click = |pressed| vec![
+        Event::PointerMoved(at),
+        Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE },
+    ];
+    let has_menu = |outs: &[egui::FullOutput]| {
+        outs.iter().any(|out| {
+            out.shapes.iter().any(|cs| match &cs.shape {
+                Shape::Text(t) => {
+                    let tx = t.galley.text();
+                    tx.contains("清屏") || tx.contains("复制")
+                }
+                _ => false,
+            })
+        })
+    };
+    // 菜单内容在弹出的**下一帧**才绘制，所以释放后再空跑两帧一起看，
+    // 否则「没弹菜单」这种断言会在错误的实现上也能通过。
+    let right_click_round = |app: &mut crate::app::GlassSshApp| -> Vec<egui::FullOutput> {
+        let mut v = Vec::new();
+        let _ = step_out(&ctx, app, click(true));
+        v.push(step_out(&ctx, app, click(false)));
+        v.push(step_out(&ctx, app, vec![]));
+        v.push(step_out(&ctx, app, vec![]));
+        v
+    };
+    let outs = right_click_round(&mut app);
+    assert!(!has_menu(&outs), "右键已用于粘贴，不该再弹出右键菜单");
+
+    // 设成「弹出菜单」时右键必须还能弹出菜单（否则就是修过头了）
+    app.cfg.settings.terminal.right_click = RightClickAction::Menu;
+    for _ in 0..2 {
+        step_out(&ctx, &mut app, vec![]);
+    }
+    let outs2 = right_click_round(&mut app);
+    assert!(has_menu(&outs2), "right_click=Menu 时右键应弹出菜单");
+}
+
+/// 多行粘贴警告与右键菜单不得同时弹出：设成「直接粘贴」且剪贴板是多行时，
+/// 只应该出现多行确认，右键菜单必须不出现。
+#[test]
+fn multiline_paste_warning_suppresses_the_context_menu() {
+    use crate::config::RightClickAction;
+    use crate::tests_ui::{new_app, step_out};
+    use egui::{Event, Modifiers, PointerButton, Shape};
+    let (ctx, mut app) = new_app();
+    let tab = app.active;
+    app.cfg.settings.terminal.right_click = RightClickAction::Clipboard;
+    app.cfg.settings.terminal.warn_on_multiline_paste = true;
+    let multi = "line one\nline two\nline three".to_string();
+    let _g = CLIPBOARD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if arboard::Clipboard::new().and_then(|mut c| c.set_text(multi.clone())).is_err() {
+        eprintln!("SKIP 本机剪贴板不可写");
+        return;
+    }
+    app.tabs[tab].term.vt.grid.select(None);
+    for _ in 0..3 {
+        step_out(&ctx, &mut app, vec![]);
+    }
+    let area = app.pane_rects.iter().find(|(i, _)| *i == tab).map(|(_, r)| *r).unwrap();
+    let at = area.center();
+    let click = |pressed| vec![
+        Event::PointerMoved(at),
+        Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE },
+    ];
+    let _ = step_out(&ctx, &mut app, click(true));
+    let outs: Vec<egui::FullOutput> = vec![
+        step_out(&ctx, &mut app, click(false)),
+        step_out(&ctx, &mut app, vec![]),
+        step_out(&ctx, &mut app, vec![]),
+    ];
+    assert!(app.paste_confirm.is_some(), "多行粘贴应弹出确认");
+    let menu = outs.iter().any(|o| {
+        o.shapes.iter().any(|cs| match &cs.shape {
+            Shape::Text(t) => {
+                let tx = t.galley.text();
+                tx.contains("清屏") || tx.contains("复制")
+            }
+            _ => false,
+        })
+    });
+    assert!(!menu, "已经弹出多行粘贴确认，就不该同时再弹右键菜单");
+}
+
+/// 右键 / 中键粘贴必须先确认指针真的在终端矩形内。
+/// 之前只判「本帧有右键释放」，于是在侧栏、标签栏上点右键也会往终端里粘贴。
+#[test]
+fn right_click_outside_the_terminal_does_not_paste() {
+    use crate::config::RightClickAction;
+    use crate::tests_ui::{new_app, step_out};
+    use egui::{Event, Modifiers, PointerButton};
+    let (ctx, mut app) = new_app();
+    let tab = app.active;
+    app.cfg.settings.terminal.right_click = RightClickAction::Clipboard;
+    let _g = CLIPBOARD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if arboard::Clipboard::new().and_then(|mut c| c.set_text("should-not-land".to_string())).is_err() {
+        eprintln!("SKIP 本机剪贴板不可写");
+        return;
+    }
+    for _ in 0..3 {
+        step_out(&ctx, &mut app, vec![]);
+    }
+    // 必须挂一个真的连接对象：空白标签没有 control，Term::send 本来就是空操作，
+    // 那样无论有没有命中判定测试都会「通过」。
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let (rz, _rzr) = tokio::sync::mpsc::channel::<(u32, u32)>(4);
+    let (sd, _sdr) = tokio::sync::mpsc::channel::<()>(1);
+    let (_ev, recv) = crate::ssh::EventReceiver::new();
+    app.tabs[tab].term.attach(crate::ssh::SshControl::new(tx, rz, sd), recv);
+    let area = app.pane_rects.iter().find(|(i, _)| *i == tab).map(|(_, r)| *r).unwrap();
+    // 侧栏区域（终端矩形左侧）
+    let outside = egui::pos2(area.left() - 60.0, area.center().y);
+    assert!(!area.contains(outside), "取样点必须落在终端之外");
+    let click = |at, pressed| vec![
+        Event::PointerMoved(at),
+        Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE },
+    ];
+    let _ = step_out(&ctx, &mut app, click(outside, true));
+    let _ = step_out(&ctx, &mut app, click(outside, false));
+    for _ in 0..2 {
+        step_out(&ctx, &mut app, vec![]);
+    }
+    let mut landed = Vec::new();
+    while let Ok(b) = rx.try_recv() {
+        landed.extend(b);
+    }
+    assert!(landed.is_empty(), "在终端外点右键不该往终端粘贴，实际收到 {landed:?}");
+
+    // 对照组：指针在终端内时同一个右键必须真的粘贴，
+    // 否则「外面不粘」这条断言可能只是因为粘贴功能整体没跑起来。
+    let inside = area.center();
+    let _ = step_out(&ctx, &mut app, click(inside, true));
+    let _ = step_out(&ctx, &mut app, click(inside, false));
+    for _ in 0..2 {
+        step_out(&ctx, &mut app, vec![]);
+    }
+    let mut inside_bytes = Vec::new();
+    while let Ok(b) = rx.try_recv() {
+        inside_bytes.extend(b);
+    }
+    assert!(!inside_bytes.is_empty(), "终端内右键应当粘贴，否则测试没有对照");
+}

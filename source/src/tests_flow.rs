@@ -989,3 +989,27 @@ fn flow_detached_window_input_reaches_the_remote() {
     assert!(got2.is_some(), "收回后仍可继续输入");
     drop(server);
 }
+
+/// verify_host_keys = false 会短路整个主机密钥检查（连「密钥被替换」的
+/// 中间人告警都不报），所以它必须被明确测试，且设置页要提示它会作废 host_key_mode。
+#[test]
+fn flow_verify_host_keys_off_skips_every_prompt() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let server = start_server(seen);
+    let known = temp("flow-noverify-known_hosts");
+    let _ = std::fs::remove_file(&known);
+    let mut cfg = flow_cfg(&known, HostKeyMode::Ask);
+    cfg.settings.ssh.verify_host_keys = false;
+    let mut s = Session::new("127.0.0.1", server.port, "tester");
+    s.name = s.target();
+    s.save_password = true;
+    let _ = cfg.set_secret(&password_key(&s.id), "secret");
+    cfg.sessions.push(s);
+    let (ctx, mut app) = flow_app(cfg);
+    idle(&ctx, &mut app, 2);
+    app.open_session(0);
+    let tab = app.active;
+    wait_connected(&ctx, &mut app, tab);
+    assert!(app.prompt.is_none() && app.prompt_queue.is_empty(), "关闭校验后不该再弹指纹确认");
+    assert!(!known.exists(), "关闭校验后不该写 known_hosts");
+}

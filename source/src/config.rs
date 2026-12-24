@@ -1033,8 +1033,10 @@ pub fn apply_group_defaults(groups: &[ProfileGroup], sess: &Session) -> Session 
     if out.user.is_empty() {
         out.user = d.user;
     }
+    // 组里没设就保持 0（=「没指定」），别在这里填 22：
+    // 填了之后 ssh.default_port 这条设置永远轮不到，改默认端口毫无反应。
     if out.port == 0 {
-        out.port = if d.port != 0 { d.port } else { 22 };
+        out.port = d.port;
     }
     if out.key_path.is_empty() {
         out.key_path = d.key_path;
@@ -1157,10 +1159,12 @@ pub fn effective_timing(sess: &Session, global: &SshSettings) -> EffectiveSshTim
         } else {
             global.connect_timeout_secs.max(1)
         },
+        // 0 = 关闭保活（设置页就是这么标的）。之前 .max(1) 把它变成「每 1 秒发一次」，
+        // 「关闭」这个选项根本不存在。
         keepalive_secs: if sess.keepalive_interval_ms > 0 {
             (sess.keepalive_interval_ms / 1000).max(1)
         } else {
-            global.keepalive_secs.max(1)
+            global.keepalive_secs
         },
         keepalive_count_max: if sess.keepalive_count_max > 0 { sess.keepalive_count_max } else { 3 },
     }
@@ -1398,7 +1402,9 @@ pub fn migrate(doc: &mut toml::Value) -> bool {
         // v4 → v5：终端字号出厂值 14 → 22、状态栏默认改为关闭。
         // 只动「仍是旧出厂值」的配置，用户自己调过的不碰。
         if let Some(settings) = doc.get_mut("settings").and_then(|v| v.as_table_mut()) {
-            if let Some(font) = settings.get_mut("font").and_then(|v| v.as_table_mut()) {
+            // 字段名是 fonts（Settings::fonts）。写成 "font" 时这个分支永远不命中，
+            // 上一版的字号迁移实际上完全没生效。
+            if let Some(font) = settings.get_mut("fonts").and_then(|v| v.as_table_mut()) {
                 if font.get("term_size").and_then(|v| v.as_float()) == Some(14.0) {
                     font.insert("term_size".into(), toml::Value::Float(22.0));
                     changed = true;

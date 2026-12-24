@@ -252,3 +252,91 @@ fn app_local_tab_connects_and_renders() {
     assert!(saw, "本机终端标签没有渲染出 shell 画面");
     app.disconnect(tab);
 }
+
+/// 右键菜单的「清屏」对本地 shell 必须用对方式：
+/// cmd.exe 不认 Ctrl+L（那是 readline/PSReadLine 的绑定），必须发 `cls` + 回车。
+#[test]
+fn clear_sequence_matches_the_local_shell() {
+    let (ctx, mut app) = crate::tests_ui::new_app();
+    if crate::shells::detect().iter().all(|s| s.kind != ShellKind::Cmd) {
+        eprintln!("SKIP 没有 cmd.exe");
+        return;
+    }
+    app.open_local(ShellKind::Cmd);
+    let tab = app.active;
+    crate::tests_ui::idle(&ctx, &mut app, 3);
+    assert_eq!(app.tabs[tab].term.clear_sequence.as_deref(), Some(&b"cls\r"[..]), "cmd 应发 cls + 回车");
+    let bytes = app.tabs[tab].term.clear_via_remote().expect("已连接的终端应走远端清屏");
+    assert_eq!(bytes, b"cls\r");
+
+    let pwsh_present = crate::shells::detect().iter().any(|s| s.kind == ShellKind::Pwsh);
+    if pwsh_present {
+        app.open_local(ShellKind::Pwsh);
+        let t2 = app.active;
+        crate::tests_ui::idle(&ctx, &mut app, 3);
+        assert_eq!(app.tabs[t2].term.clear_sequence.as_deref(), Some(&[0x0cu8][..]), "PowerShell 用 Ctrl+L");
+    }
+}
+
+/// 端到端：真的在 cmd 里清屏，确认画面被抹掉。
+#[test]
+fn cmd_clear_actually_clears_the_screen() {
+    let (ctx, mut app) = crate::tests_ui::new_app();
+    if crate::shells::detect().iter().all(|s| s.kind != ShellKind::Cmd) {
+        eprintln!("SKIP 没有 cmd.exe");
+        return;
+    }
+    app.open_local(ShellKind::Cmd);
+    let tab = app.active;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < deadline {
+        crate::tests_ui::step(&ctx, &mut app, vec![]);
+        if app.tabs[tab].term.state == ConnState::Connected {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    app.tabs[tab].term.send(b"echo MARKER-BEFORE-CLEAR\r");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut seen = false;
+    while std::time::Instant::now() < deadline {
+        crate::tests_ui::step(&ctx, &mut app, vec![]);
+        let t: String = app.tabs[tab]
+            .term
+            .vt
+            .grid
+            .text_lines(200)
+            .into_iter()
+            .map(|(_, x)| x)
+            .collect::<Vec<_>>()
+            .join("\n");
+        if t.contains("MARKER-BEFORE-CLEAR") {
+            seen = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
+    assert!(seen, "cmd 里没看到回显");
+    let bytes = app.tabs[tab].term.clear_via_remote().expect("cmd 已连接");
+    app.tabs[tab].term.send(&bytes);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut gone = false;
+    while std::time::Instant::now() < deadline {
+        crate::tests_ui::step(&ctx, &mut app, vec![]);
+        let t: String = app.tabs[tab]
+            .term
+            .vt
+            .grid
+            .text_lines(200)
+            .into_iter()
+            .map(|(_, x)| x)
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !t.contains("MARKER-BEFORE-CLEAR") {
+            gone = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(60));
+    }
+    assert!(gone, "cmd 清屏后标记仍在画面里");
+}

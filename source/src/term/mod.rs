@@ -26,6 +26,9 @@ pub struct PollOutput {
 }
 
 pub struct Term {
+    /// 本机 shell 的清屏字节。cmd.exe 不认 Ctrl+L，必须发 `cls` + 回车；
+    /// 由 app::connect_local 按实际 shell 设置，None 表示用 Ctrl+L。
+    pub clear_sequence: Option<Vec<u8>>,
     pub vt: crate::term::vt::Vt,
     pub control: Option<SshControl>,
     pub events: Option<EventReceiver>,
@@ -75,8 +78,15 @@ pub struct SearchState {
 impl Term {
     pub fn new(cols: usize, rows: usize, ts: &TerminalSettings) -> Term {
         Term {
-            vt: crate::term::vt::Vt::new(cols, rows, ts.scrollback),
+            vt: {
+                let mut v = crate::term::vt::Vt::new(cols, rows, ts.scrollback);
+                // Grid 默认 true，之前没人从设置同步过来，
+                // 于是「输出时自动回到最新一行」这个开关完全不生效。
+                v.grid.auto_scroll = ts.auto_scroll;
+                v
+            },
             control: None,
+            clear_sequence: None,
             events: None,
             state: ConnState::Idle,
             error: None,
@@ -148,7 +158,13 @@ impl Term {
     /// 2. 只清本地会留下一个悬空光标和空提示符——用户看到的就是「屏幕被抹掉但指针没复位」。
     /// Ctrl+L 在 bash/zsh 里就是清屏重画提示符，在 vim/less 里是重绘屏幕，都是期望行为。
     pub fn clear_via_remote(&mut self) -> Option<Vec<u8>> {
-        if self.control.is_some() { Some(vec![0x0c]) } else { None }
+        if self.control.is_some() {
+            // 默认 Ctrl+L：远端 shell、PowerShell（PSReadLine 绑到 Clear-Host）、
+            // Git Bash（readline clear-screen）都吃这套。
+            Some(self.clear_sequence.clone().unwrap_or_else(|| vec![0x0c]))
+        } else {
+            None
+        }
     }
 
     pub fn cols(&self) -> usize {

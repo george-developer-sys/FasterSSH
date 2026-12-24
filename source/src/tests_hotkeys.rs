@@ -228,3 +228,48 @@ fn type_text_is_ignored_without_a_prompt(ctx: &egui::Context, app: &mut GlassSsh
     type_text(ctx, app, "hello");
     app.cfg.hotkeys == before
 }
+
+/// 有浮层时，应用级热键一律不生效：用户的所有输入只属于最顶层窗口。
+/// 之前设置页开着按 Ctrl-Shift-T 会顺手新建标签、按 Ctrl-Shift-W 会关标签。
+#[test]
+fn modal_windows_block_app_hotkeys() {
+    for overlay in [Overlay::Settings, Overlay::NewSession, Overlay::EditSession, Overlay::Selector] {
+        let (ctx, mut app) = new_app();
+        app.overlay = overlay.clone();
+        idle(&ctx, &mut app, 3);
+        let tabs = app.tabs.len();
+        let m = Modifiers { ctrl: true, shift: true, ..Default::default() };
+        key(&ctx, &mut app, egui::Key::T, m);
+        idle(&ctx, &mut app, 2);
+        assert_eq!(app.tabs.len(), tabs, "{overlay:?} 打开时 Ctrl-Shift-T 不该新建标签");
+        key(&ctx, &mut app, egui::Key::B, Modifiers { ctrl: true, ..Default::default() });
+        idle(&ctx, &mut app, 2);
+        assert!(matches!(app.overlay, o if o == overlay), "{overlay:?} 打开时 Ctrl-B 不该改动界面");
+    }
+}
+
+/// 热键录入：录入模式下按下的组合只写进配置，不触发任何动作。
+#[test]
+fn hotkey_capture_records_without_dispatching() {
+    let (ctx, mut app) = new_app();
+    app.overlay = Overlay::Settings;
+    app.settings_page = 7;
+    app.hotkey_capture = Some(("app:search".to_string(), Some(0)));
+    idle(&ctx, &mut app, 3);
+    let m = Modifiers { ctrl: true, shift: true, ..Default::default() };
+    // 按的是「命令选择器」的默认组合：若仍然分发，选择器会被打开
+    key(&ctx, &mut app, egui::Key::P, m);
+    idle(&ctx, &mut app, 2);
+    assert_eq!(bindings_of(&app.hotkeys, "app:search"), vec!["Ctrl-Shift-P".to_string()], "录入的组合要写回配置");
+    assert!(app.hotkey_capture.is_none(), "录完一个组合就该退出录入态");
+    assert!(!app.palette_open, "录入时按下的组合不得同时触发动作");
+    assert_eq!(app.overlay, Overlay::Settings, "录入不得把设置页关掉");
+
+    // Esc 取消录入，且不改动原绑定
+    app.hotkey_capture = Some(("app:reconnect".to_string(), Some(0)));
+    let before = bindings_of(&app.hotkeys, "app:reconnect");
+    key(&ctx, &mut app, egui::Key::Escape, Modifiers::NONE);
+    idle(&ctx, &mut app, 2);
+    assert!(app.hotkey_capture.is_none(), "Esc 应退出录入");
+    assert_eq!(bindings_of(&app.hotkeys, "app:reconnect"), before, "取消不该改绑定");
+}

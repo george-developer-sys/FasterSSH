@@ -18,6 +18,11 @@ use crate::term::view as termview;
 use crate::prism;
 use crate::theme::{hex, with_alpha, Palette};
 
+/// 全屏状态：优先用应用自己记的提示，其次问视口。
+fn fullscreen_hint_active(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
+}
+
 fn clear_frame() -> Frame {
     Frame::new().fill(Color32::TRANSPARENT).stroke(Stroke::NONE).corner_radius(CornerRadius::ZERO).inner_margin(Margin::ZERO)
 }
@@ -62,6 +67,20 @@ impl GlassSshApp {
         self.maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         let rect = ui.max_rect();
         self.screen = rect;
+        // 记住用户拖到多大的窗口。之前 window_width/height 只在 main.rs 读一次，
+        // 全代码没有任何写回，等于一个只读的死设置。
+        // 最大化 / 全屏时 inner_rect 是虚拟尺寸，写回会让下次普通启动尺寸诡异。
+        if !self.maximized && !fullscreen_hint_active(&ctx) && rect.is_positive() {
+            let w = rect.width().round();
+            let h = rect.height().round();
+            let sw = self.cfg.settings.ui.window_width;
+            let sh = self.cfg.settings.ui.window_height;
+            if (sw - w).abs() > 2.0 || (sh - h).abs() > 2.0 {
+                self.cfg.settings.ui.window_width = w;
+                self.cfg.settings.ui.window_height = h;
+                self.mark_dirty();
+            }
+        }
         let skin = self.skin.clone();
         // 上一帧改过主题/字体：此时 skin 已是新的，清掉用旧样式排好的行缓存
         if self.pending_invalidate {
@@ -343,9 +362,31 @@ impl GlassSshApp {
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context, now: f64) {
         let events = ctx.input(|i| i.events.clone());
+        // 有浮层（设置、表单、确认框、选择器、菜单）时，用户的所有输入都只属于最顶层窗口：
+        // 应用级热键一律不生效，否则在设置里打字会顺手切标签、开分屏、关面板。
+        let modal = self.modal_up();
+        let capturing = self.hotkey_capture.is_some();
         for ev in events {
             let egui::Event::Key { key, pressed: true, modifiers, .. } = ev else { continue };
             log::debug!("[按键] {key:?} {modifiers:?}");
+            if capturing {
+                // 录入模式：这一帧的按键只归录入框，别的窗口一律不响应。
+                let ks = crate::hotkeys::keystroke(&modifiers, key);
+                let (id, slot) = self.hotkey_capture.take().expect("上面判过");
+                if ks == "Escape" {
+                    self.toast("已取消录入");
+                } else if ks.ends_with('?') {
+                    // 认不出的键继续等，不要把 "?" 写进配置
+                    self.hotkey_capture = Some((id, slot));
+                } else {
+                    self.set_hotkey(&id, slot, ks.clone());
+                    self.toast(format!("已绑定 {ks}"));
+                }
+                continue;
+            }
+            if modal {
+                continue;
+            }
             // 用户可编辑的热键表（含多键序列）优先，未命中的组合留给终端
             if let Some(cmd) = self.hotkey_cmd(key, &modifiers, now) {
                 self.dispatch_cmd(ctx, cmd);

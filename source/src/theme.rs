@@ -675,11 +675,13 @@ pub struct ChromeTuning {
     pub style: ColorStyle,
     /// 关闭后所有玻璃层退回同级实色。
     pub glass: bool,
+    /// 关闭后控件的 hover / pressed / 选中 / 焦点状态瞬时切换，不做插值。
+    pub animation: bool,
 }
 
 impl Default for ChromeTuning {
     fn default() -> Self {
-        Self { corner: 16.0, style: ColorStyle::Vivid, glass: true }
+        Self { corner: 16.0, style: ColorStyle::Vivid, glass: true, animation: true }
     }
 }
 

@@ -826,12 +826,19 @@ fn connect_and_auth(
         PathBuf::from(&params.settings.known_hosts)
     };
 
+    // keepalive_secs == 0 表示用户显式关闭保活：既不发包，也不能再拿它去推
+    // inactivity_timeout（否则空闲连接还是会被掐掉，「关闭」依旧无效）。
+    let keepalive_on = params.timing.keepalive_secs > 0;
     let config = client::Config {
-        keepalive_interval: Some(Duration::from_secs(params.timing.keepalive_secs)),
+        keepalive_interval: keepalive_on.then(|| Duration::from_secs(params.timing.keepalive_secs)),
         keepalive_max: params.timing.keepalive_count_max as usize,
-        inactivity_timeout: Some(Duration::from_secs(
-            params.timing.keepalive_secs.max(10) * params.timing.keepalive_count_max.max(1) as u64,
-        )),
+        inactivity_timeout: if keepalive_on {
+            Some(Duration::from_secs(
+                params.timing.keepalive_secs.max(10) * params.timing.keepalive_count_max.max(1) as u64,
+            ))
+        } else {
+            None
+        },
         nodelay: params.settings.nodelay,
         window_size: 2 * 1024 * 1024,
         maximum_packet_size: 32768,

@@ -392,10 +392,12 @@ fn per_profile_timing_overrides_fall_back_to_global() {
     sess.ready_timeout_ms = 300;
     assert_eq!(effective_timing(&sess, &global).connect_timeout_secs, 1);
 
-    // 全局也是 0 时不能算出 0 秒超时
+    // 全局超时为 0 时不能算出 0 秒超时；但保活 0 是用户显式选的「关闭」，
+    // 必须原样传 0 下去（ssh.rs 据此不发保活包、也不推 inactivity_timeout）。
+    // 之前这里写成 .max(1)，等于把「关闭」这个选项悄悄偷换成了「每 1 秒一次」。
     let zero = SshSettings { connect_timeout_secs: 0, keepalive_secs: 0, ..Default::default() };
     let t = effective_timing(&Session::new("h", 22, "u"), &zero);
-    assert_eq!((t.connect_timeout_secs, t.keepalive_secs), (1, 1));
+    assert_eq!((t.connect_timeout_secs, t.keepalive_secs), (1, 0), "保活 0 必须表示关闭");
 }
 
 #[test]
@@ -686,4 +688,37 @@ fn reuse_session_defaults_to_on_like_tabby() {
     assert!(!cfg2.sessions[0].reuse_session);
     // 新建的配置文件默认也是开的
     assert!(Session::new("h", 22, "u").reuse_session);
+}
+
+/// `ssh.default_port` 必须真的能当默认值。
+/// 之前 apply_group_defaults 在组没设端口时直接填 22，
+/// 于是这条设置永远轮不到，改成 2222 也毫无反应。
+#[test]
+fn default_port_applies_when_nothing_more_specific_is_set() {
+    let mut cfg = AppConfig::default();
+    cfg.sessions.clear();
+    cfg.settings.ssh.default_port = 2222;
+    cfg.groups.push(ProfileGroup {
+        id: "g".into(),
+        name: "组".into(),
+        ..Default::default()
+    });
+    let mut sess = Session::new("10.0.0.1", 0, "root");
+    sess.group = "g".into();
+    sess.port = 0;
+    cfg.sessions.push(sess);
+    // 组继承阶段不该再把 0 变成 22
+    assert_eq!(apply_group_defaults(&cfg.groups, &cfg.sessions[0]).port, 0, "组没设端口时保持「未指定」");
+
+    // 走到 effective_session 才落到全局默认
+    let ctx = egui::Context::default();
+    let mut app = crate::app::GlassSshApp::with_config(&ctx, cfg, None);
+    let eff = app.effective_session(0).expect("应有配置");
+    assert_eq!(eff.port, 2222, "未指定的端口应回落到 ssh.default_port");
+
+    // 显式写了端口必须优先
+    let mut s2 = app.cfg.sessions[0].clone();
+    s2.port = 2200;
+    app.cfg.sessions[0] = s2;
+    assert_eq!(app.effective_session(0).unwrap().port, 2200, "配置文件里的端口不能被默认值覆盖");
 }

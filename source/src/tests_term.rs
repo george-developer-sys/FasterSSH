@@ -300,3 +300,25 @@ fn clear_screen_in_a_local_preview_moves_the_caret_home() {
     let mut local = crate::term::Term::new(80, 24, &crate::config::TerminalSettings::default());
     assert_eq!(local.clear_via_remote(), None, "没连接时走本地清屏");
 }
+
+/// 「输出时自动贴底」关掉后，重连 / RIS / DECSTR 都不能把它偷偷打开。
+/// 之前 Grid::new 硬编码 auto_scroll: true，而每次连接都会 reset()。
+#[test]
+fn auto_scroll_setting_survives_resets() {
+    let ts = crate::config::TerminalSettings { auto_scroll: false, ..Default::default() };
+    let mut t = crate::term::Term::new(80, 24, &ts);
+    assert!(!t.vt.grid.auto_scroll, "新建就要带上设置");
+    t.reset();
+    assert!(!t.vt.grid.auto_scroll, "Term::reset 之后仍应是关闭");
+    // 远端发 RIS（ESC c）与 DECSTR（CSI ! p）也会重建网格
+    t.vt.feed(b"\x1bc");
+    assert!(!t.vt.grid.auto_scroll, "RIS 之后仍应是关闭");
+    t.vt.feed(b"\x1b[!p");
+    assert!(!t.vt.grid.auto_scroll, "DECSTR 之后仍应是关闭");
+
+    // 开着的时候反过来也必须保持开着
+    let ts2 = crate::config::TerminalSettings { auto_scroll: true, ..Default::default() };
+    let mut t2 = crate::term::Term::new(80, 24, &ts2);
+    t2.reset();
+    assert!(t2.vt.grid.auto_scroll);
+}
