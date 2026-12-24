@@ -92,6 +92,13 @@ fn main() -> eframe::Result<()> {
         .with_decorations(false)
         .with_transparent(false)
         .with_resizable(true)
+        // 任务栏与窗口图标：build.rs 已经把 .ico 编进 PE 资源（管资源管理器与快捷方式），
+        // 这里再显式给一份裸 RGBA，避免 winit 拿不到窗口图标时退回 egui 默认图。
+        .with_icon(egui::IconData {
+            rgba: include_bytes!("../icons/icon64.rgba").to_vec(),
+            width: 64,
+            height: 64,
+        })
         .with_window_level(egui::WindowLevel::Normal);
 
     let options = eframe::NativeOptions {
