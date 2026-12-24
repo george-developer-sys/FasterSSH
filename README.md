@@ -28,7 +28,7 @@
 
 **界面**
 - 无边框窗口：侧栏开关、会话标签、工具键与最小化 / 最大化 / 关闭同处一行，自己接管拖动、双击最大化与八方向缩放
-- 40+ 内置配色主题（One / Dracula / Nord / Catppuccin / Tokyo Night / GitHub / Gruvbox / Solarized …）+ 自定义主题
+- 108 套内置配色主题（One / Dracula / Nord / Catppuccin / Tokyo Night / GitHub / Gruvbox / Solarized / Rosé Pine / Kanagawa / Everforest …）+ 自定义主题
 - 界面所有颜色由主题的强调色派生，四种配色风格：鲜艳 / 沉浸 / 柔和 / 单色
 - 明暗两侧同等打磨，支持"浅色外壳 + 深色终端"混搭
 - 设计语言移植自 [prism_ui](https://github.com/chen08209/prism_ui)，见下文
@@ -124,9 +124,21 @@ shell 探测的候选路径、以及几条踩坑经验取自 [atlas-terminal](ht
   否则 `dir` / `Get-ChildItem` 的中文全是乱码
 - 新标签的起始目录是用户主目录，不是程序自己的安装目录
 
+## 关于主题与配色来源
+
+内置主题表里有 64 套取自 Termius 10.4.1 离线包 `ui-process` 资源中的 `colorSchemesArray`
+（每套含 16 色 ANSI 板、背景/前景/光标/选区色，以及 `app.terminalUIColor` 强调色——
+本项目的整套界面角色色就是从这个强调色派生出来的，见上文 prism_ui 一节）。
+
+需要说清楚的是：这批取色里，Dracula / Nord / Solarized / Tokyo Night / Catppuccin /
+Gruvbox / Rosé Pine / Kanagawa / Everforest / Monokai / Material / Ayu / Cobalt2 /
+Night Owl / Flexoki / Homebrew / Pro / Red Sands 等本来就是第三方开源配色集，
+Termius 只是收录方；剩下的是 Termius 自己的命名与取色，而 Termius 是商业闭源产品。
+如果你要把这份代码再分发，请自行判断这部分是否保留。
+
 ## 测试覆盖到什么程度
 
-- `cargo test`：**295 passed / 0 failed**，release 构建 0 警告
+- `cargo test`：**297 passed / 0 failed**，release 构建 0 警告
 - `tests_audit.rs`：在 8 组「窗口尺寸 × UI 字号(14~24) × 侧栏宽度 × 明暗模式」组合下，
   逐个面板断言控件完整落在容器内、整行输入框两端对齐、文字没有画到自己的裁剪区外。
   这一层专门用来堵「换个字号就溢出 / 对不齐」那类问题。

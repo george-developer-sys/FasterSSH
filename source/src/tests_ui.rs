@@ -9,6 +9,7 @@ use crate::config::{ProfileGroup, TabsLocation};
 use crate::config::TreeRow;
 use crate::config::*;
 use crate::term::Term;
+use crate::ui::{CAPTION_W, TOOL_W};
 use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2, vec2};
 
 pub(crate) const W: f32 = 1280.0;
@@ -1445,6 +1446,29 @@ fn tab_bar_right_cluster_is_five_equal_cells() {
         let off = r.center().y - bar.center().y;
         assert!(off.abs() <= 1.0, "{k} 在标签栏里没垂直居中，偏移 {off:.1}px");
     }
+}
+
+/// 标签挤满时「+」不许挤进工具键那一区，更不能盖住它们的命中区。
+#[test]
+fn add_tab_button_never_overlaps_the_tool_cluster() {
+    let (ctx, mut app) = new_app();
+    // 塞足够多的标签，让横向滚动区必然溢出
+    for i in 0..14 {
+        app.open_blank(&format!("会话{i:02}"));
+    }
+    idle(&ctx, &mut app, 3);
+    let get = |k: &str| app.icon_rects.iter().find(|(n, _)| n == k).map(|(_, r)| *r);
+    let add = get("tb-add").expect("应记录新建标签按钮");
+    let bar = app.tab_bar_rect.expect("应记录标签栏矩形");
+    assert!(add.right() <= bar.right() - CAPTION_W - TOOL_W + 1.0, "「+」越过了工具键区右界：{}", add.right());
+
+    for k in ["tb-search", "tb-settings", "win-min", "win-max", "win-close"] {
+        let r = get(k).unwrap_or_else(|| panic!("应记录 {k}"));
+        assert!(!add.intersects(r), "「+」与 {k} 命中区重叠：{add:?} vs {r:?}");
+    }
+    // 溢出时标签仍会排在滚动画布里（矩形超出视口、靠裁剪隐藏），
+    // 所以这里只要求「+」本身留在标签栏可用区内，不检查标签矩形。
+    assert!(add.left() >= bar.left(), "「+」不应跑到标签栏左边界之外：{add:?}");
 }
 
 #[test]

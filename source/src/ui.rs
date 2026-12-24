@@ -23,8 +23,10 @@ fn clear_frame() -> Frame {
 }
 
 /// 标题行右侧五个整格高按钮：窗口控制键 3×46，工具键 2×46。
-const CAPTION_W: f32 = 138.0;
-const TOOL_W: f32 = 92.0;
+pub(crate) const CAPTION_W: f32 = 138.0;
+pub(crate) const TOOL_W: f32 = 92.0;
+/// 标签条里「+」预留的宽度，不能让横向滚动区把它挤到工具键上面。
+const TAB_ADD_W: f32 = 36.0;
 
 /// 侧栏宽度区间。默认 268，双击分隔条回到它。
 const SIDEBAR_MIN: f32 = 196.0;
@@ -470,6 +472,8 @@ impl GlassSshApp {
         let height = 44.0;
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         self.tab_bar_rect = Some(rect);
+        // 本帧的命中矩形全部重录：拖窗口与独立窗口判定要靠它排除控件区域
+        self.icon_rects.retain(|(k, _)| !k.starts_with("tb-") && !k.starts_with("sr-") && !k.starts_with("win-"));
         // 工具条站的是“外壳”层，用发丝线与内容区分，而不是一块圆角卡片。
         chrome::chrome_bar(ui, rect, skin);
 
@@ -506,7 +510,10 @@ impl GlassSshApp {
         in_rect(ui, "tab:strip", tabs, |ui| {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
-                ScrollArea::horizontal().id_salt("tabs").show(ui, |ui| {
+                // 横向 ScrollArea 默认吃掉整条可用宽度，「+」会被挤到标签栏右端之外，
+                // 标签一多就和工具键重叠并抢走它们的点击。这里先给「+」留出预算。
+                let scroll_w = (tabs.width() - TAB_ADD_W - 4.0).max(80.0);
+                ScrollArea::horizontal().id_salt("tabs").max_width(scroll_w).show(ui, |ui| {
                     let metas: Vec<(usize, String, egui::Color32, Option<u32>, u8, f32)> = self
                         .tabs
                         .iter()
@@ -573,7 +580,10 @@ impl GlassSshApp {
                         }
                     }
                 });
-                if chrome::icon_button(ui, "tab-add", &icons.add(), 28.0, skin).clicked() {
+                let add = chrome::icon_button(ui, "tab-add", &icons.add(), 28.0, skin)
+                    .on_hover_text("新建标签 (Ctrl-Shift-T)");
+                self.icon_rects.push(("tb-add".into(), add.rect));
+                if add.clicked() {
                     new_tab = true;
                 }
             });
@@ -582,7 +592,6 @@ impl GlassSshApp {
         // 右：工具键与窗口键并排（绘制在标签条之后，见下面的 tab:caption）
         let mut open_term_search = false;
         let mut open_settings = false;
-        self.icon_rects.retain(|(k, _)| !k.starts_with("tb-") && !k.starts_with("sr-") && !k.starts_with("win-"));
 
         if toggle_sidebar {
             let v = !self.cfg.settings.ui.sidebar_visible;

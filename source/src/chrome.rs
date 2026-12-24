@@ -835,6 +835,19 @@ pub fn tab_item(
     let focus = ui.ctx().animate_value_with_time(id.with("f"), if resp.has_focus() { 1.0 } else { 0.0 }, 0.15);
     let p = ui.painter();
     let r = rect.shrink(2.0);
+    // 未选中的标签同样要被胶囊框包裹：一层很淡的底 + 发丝描边。
+    // 之前只有选中的那一个有形状，其余是裸文字，标签栏看着像没排版。
+    // 描边随 sel 动画淡出，选中态由下面的强调色容器接管。
+    let idle = 1.0 - sel;
+    if idle > 0.01 {
+        p.rect_filled(r, s.r_pill(), with_alpha(pal.text, 0.045 * idle));
+        p.rect_stroke(
+            r,
+            s.r_pill(),
+            Stroke::new(prism::m::HAIRLINE, with_alpha(pal.border, 0.9 * idle)),
+            StrokeKind::Inside,
+        );
+    }
     // 选中标签是一块浮起来的玻璃胶囊，未选中只有状态层。
     let mut tab_fg = pal.text_dim;
     if sel > 0.01 {

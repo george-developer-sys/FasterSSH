@@ -99,6 +99,9 @@ pub struct FontCatalog {
 }
 
 /// 用户未指定终端字体时，按顺序尝试这些常见编程字体。
+/// 前段是 Windows 上质量与可得性最好的几档；后段补的是 Termius 字体表里
+/// 我们原先没有覆盖的家族（Fira Mono / Meslo / Anonymous Pro / PT Mono 等），
+/// 装了就能被自动选中。
 const AUTO_MONO: &[&str] = &[
     "Cascadia Mono",
     "Cascadia Code",
@@ -110,6 +113,15 @@ const AUTO_MONO: &[&str] = &[
     "SF Mono",
     "Menlo",
     "Consolas",
+    "Fira Mono",
+    "Meslo LG S",
+    "Meslo LGS NF",
+    "Meslo",
+    "Anonymous Pro",
+    "Inconsolata",
+    "Ubuntu Mono",
+    "PT Mono",
+    "Droid Sans Mono",
     "DejaVu Sans Mono",
     "Courier New",
 ];
