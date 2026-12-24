@@ -569,6 +569,26 @@ fn migration_is_idempotent_and_keeps_unknown_future_fields() {
     assert_eq!(v, v2);
 }
 
+/// 老配置里那条「欢迎使用 · 终端预览」是演示页；演示页删掉后它应该变成真正的本机终端。
+#[test]
+fn migration_renames_the_welcome_preview_profile() {
+    use crate::config::migrate;
+    let old = "version = 3\n[[sessions]]\nid='s-welcome'\nname='欢迎使用 · 终端预览'\nhost=''\nport=22\n";
+    let mut v: toml::Value = toml::from_str(old).unwrap();
+    assert!(migrate(&mut v), "应把内置欢迎配置改名");
+    let name = v["sessions"][0]["name"].as_str().unwrap();
+    assert_eq!(name, "本机终端", "改名后应说明它是本机终端，实际 {name}");
+    assert_eq!(v["sessions"][0]["local_shell"].as_str(), Some(""), "应补上 local_shell 字段");
+    let mut v2 = v.clone();
+    assert!(!migrate(&mut v2), "第二次不该再改动");
+
+    // 用户自己改过名字就不该被覆盖
+    let mut keep: toml::Value =
+        toml::from_str("version = 3\n[[sessions]]\nid='s-welcome'\nname='我的终端'\nhost=''\n").unwrap();
+    assert!(!migrate(&mut keep), "自定义名字不该被动");
+    assert_eq!(keep["sessions"][0]["name"].as_str(), Some("我的终端"));
+}
+
 #[test]
 fn forwarded_port_variants_and_rejects() {
     use crate::config::{PortForwardType as T, parse_forwarded as p};

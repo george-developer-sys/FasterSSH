@@ -421,7 +421,7 @@ impl Default for SshSettings {
 }
 
 /// 当前配置格式版本（迁移链的终点）。
-pub const CONFIG_VERSION: u32 = 3;
+pub const CONFIG_VERSION: u32 = 4;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1370,6 +1370,23 @@ pub fn migrate(doc: &mut toml::Value) -> bool {
                         vec![toml::Value::String(key)]
                     };
                     tbl.insert("private_keys".into(), toml::Value::Array(arr));
+                    changed = true;
+                }
+            }
+        }
+    }
+    if version < 4 {
+        // v3 → v4：终端预览演示页删掉了，内置那条空主机配置现在是真正的本机终端
+        if let Some(list) = doc.get_mut("sessions").and_then(|v| v.as_array_mut()) {
+            for item in list.iter_mut() {
+                let Some(tbl) = item.as_table_mut() else { continue };
+                let id = tbl.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+                let name = tbl.get("name").and_then(|v| v.as_str()).unwrap_or_default().to_string();
+                if id == "s-welcome" && name.contains("终端预览") {
+                    tbl.insert("name".into(), toml::Value::String("本机终端".into()));
+                    if !tbl.contains_key("local_shell") {
+                        tbl.insert("local_shell".into(), toml::Value::String(String::new()));
+                    }
                     changed = true;
                 }
             }
