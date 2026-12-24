@@ -9,6 +9,7 @@ use egui::{
 use crate::app::{GlassSshApp, Overlay};
 use crate::config::*;
 use crate::chrome::{self, GrowRadius, UiButton, Skin};
+use crate::shells::ShellKind;
 use crate::prism;
 use crate::theme::{hex, to_u32, with_alpha, Palette, ThemeSpec};
 
@@ -318,7 +319,10 @@ impl GlassSshApp {
             for (i, sess) in list.iter().enumerate() {
                 let group = crate::config::group_title(&self.cfg.groups, &sess.group);
                 let sub = if sess.host.is_empty() {
-                    "本机终端预览".to_string()
+                    match crate::shells::ShellKind::from_id(&sess.local_shell) {
+                        Some(k) => format!("本机 · {}", k.label()),
+                        None => "本机 · 默认 shell".to_string(),
+                    }
                 } else {
                     format!("{}:{} · {}", sess.user, sess.port, sess.host)
                 };
@@ -1047,6 +1051,65 @@ impl GlassSshApp {
             );
             c
         });
+
+        // ── 本机终端（ConPTY）──────────────────────────────────────────
+        let mut local = self.cfg.settings.local.clone();
+        let shells = self.local_shells.clone();
+        let mut rescan = false;
+        let local_changed = sec(ui, skin, "本机终端（ConPTY）", w, |ui| {
+            let mut c = false;
+            ui.label(WidgetText::from("新标签与启动页使用的默认 shell").color(pal.text_dim).size(prism::text::CAPTION));
+            let names: Vec<String> = std::iter::once("自动（最新版 PowerShell）".to_string())
+                .chain(shells.iter().map(|s| s.label()))
+                .collect();
+            let names_ref: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+            let cur = match ShellKind::from_id(&local.default_shell).and_then(|k| shells.iter().position(|s| s.kind == k)) {
+                Some(p) => p + 1,
+                None => 0,
+            };
+            if let Some(i) = chrome::segmented(ui, Id::unique("local-shell"), &names_ref, cur.min(names_ref.len() - 1), skin) {
+                local.default_shell = if i == 0 { String::new() } else { shells[i - 1].kind.id().to_string() };
+                c = true;
+            }
+            ui.add_space(4.0);
+            if shells.is_empty() {
+                ui.label(
+                    WidgetText::from("没有检测到 PowerShell / cmd / Git Bash，本机终端标签会提示启动失败。")
+                        .color(pal.err)
+                        .size(prism::text::CAPTION2),
+                );
+            } else {
+                for s in &shells {
+                    ui.label(
+                        egui::RichText::new(s.path.to_string_lossy().to_string())
+                            .color(pal.text_faint)
+                            .size(prism::text::CAPTION2)
+                            .monospace(),
+                    );
+                }
+            }
+            ui.add_space(8.0);
+            c |= text_row(ui, skin, "新标签起始目录（留空 = 用户主目录）", &mut local.cwd, (w - 44.0).max(200.0), true);
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if chrome::button(ui, "重新检测", &UiButton::new(), skin).clicked() {
+                    rescan = true;
+                }
+                ui.label(
+                    WidgetText::from("检测会现读注册表里的 PATH，刚装好的 shell 不用重启本软件。")
+                        .color(pal.text_faint)
+                        .size(prism::text::CAPTION2),
+                );
+            });
+            c
+        });
+        if rescan {
+            self.refresh_local_shells();
+        }
+        if local_changed {
+            self.cfg.settings.local = local.clone();
+            self.mark_dirty();
+        }
 
         if changed {
             self.cfg.settings.terminal = t.clone();

@@ -12,6 +12,7 @@ use crate::term::Term;
 use crate::config::*;
 use crate::chrome::{self, ButtonVariant, UiButton, Skin};
 use crate::settings::input_frame;
+use crate::shells::ShellKind;
 use crate::ssh::{ConnState, HostKeyAnswer};
 use crate::term::view as termview;
 use crate::prism;
@@ -21,9 +22,9 @@ fn clear_frame() -> Frame {
     Frame::new().fill(Color32::TRANSPARENT).stroke(Stroke::NONE).corner_radius(CornerRadius::ZERO).inner_margin(Margin::ZERO)
 }
 
-/// 标题行右侧：窗口控制键 3×46，工具键 3×36。
+/// 标题行右侧五个整格高按钮：窗口控制键 3×46，工具键 2×46。
 const CAPTION_W: f32 = 138.0;
-const TOOL_W: f32 = 108.0;
+const TOOL_W: f32 = 92.0;
 
 /// 侧栏宽度区间。默认 268，双击分隔条回到它。
 const SIDEBAR_MIN: f32 = 196.0;
@@ -418,7 +419,7 @@ impl GlassSshApp {
             }
             AppCmd::NewTab => match self.selected_session_index() {
                 Some(i) => self.open_session(i),
-                None => self.open_preview(),
+                None => self.open_default_local(),
             },
             AppCmd::CloseTab => {
                 let a = self.active;
@@ -578,40 +579,10 @@ impl GlassSshApp {
             });
         });
 
-        // 右：会话搜索 / 终端搜索 / 明暗切换 / 设置（再往右才是窗口控制键）
-        let right = Rect::from_min_max(
-            pos2(rect.right() - cap_w - TOOL_W, rect.top()),
-            pos2(rect.right() - cap_w - 4.0, rect.bottom()),
-        );
+        // 右：工具键与窗口键并排（绘制在标签条之后，见下面的 tab:caption）
         let mut open_term_search = false;
-        let mut toggle_mode = false;
         let mut open_settings = false;
-        let mode_glyph = if self.skin.pal.dark { icons.sun() } else { icons.moon() };
-        let mode_hint = if self.skin.pal.dark { "切换到浅色模式" } else { "切换到深色模式" };
-        self.icon_rects.retain(|(k, _)| !k.starts_with("tb-") && !k.starts_with("sr-"));
-        in_rect(ui, "tab:right", right, |ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let r = chrome::icon_button(ui, "tb-settings", &icons.settings(), 28.0, skin);
-                self.icon_rects.push(("tb-settings".into(), r.rect));
-                if r
-                    .on_hover_text("设置 (Ctrl+,)")
-                    .clicked()
-                {
-                    open_settings = true;
-                }
-                let r = chrome::icon_button(ui, "tb-mode", &mode_glyph, 28.0, skin).on_hover_text(mode_hint);
-                self.icon_rects.push(("tb-mode".into(), r.rect));
-                if r.clicked() {
-                    toggle_mode = true;
-                }
-                let r = chrome::icon_button(ui, "tb-search", &icons.search(), 28.0, skin)
-                    .on_hover_text("在终端输出中搜索 (Ctrl+Shift+F)");
-                self.icon_rects.push(("tb-search".into(), r.rect));
-                if r.clicked() {
-                    open_term_search = true;
-                }
-            });
-        });
+        self.icon_rects.retain(|(k, _)| !k.starts_with("tb-") && !k.starts_with("sr-") && !k.starts_with("win-"));
 
         if toggle_sidebar {
             let v = !self.cfg.settings.ui.sidebar_visible;
@@ -619,23 +590,6 @@ impl GlassSshApp {
             // 展开侧栏时直接可以打字搜索，收起时无需聚焦
             self.focus_session_search = v;
             self.mark_dirty();
-        }
-        if open_term_search {
-            let a = self.active;
-            if let Some(t) = self.tabs.get_mut(a) {
-                t.term.search.open = !t.term.search.open;
-                if t.term.search.open {
-                    self.focus_term_search = Some(a);
-                }
-            }
-        }
-        if toggle_mode {
-            let next = if self.skin.pal.dark { AppearanceMode::Light } else { AppearanceMode::Dark };
-            let ctx = ui.ctx().clone();
-            self.set_appearance(&ctx, next);
-        }
-        if open_settings {
-            self.overlay = Overlay::Settings;
         }
         if let Some(i) = activate {
             self.active = i;
@@ -668,51 +622,71 @@ impl GlassSshApp {
         if new_tab {
             match self.selected_session_index() {
                 Some(i) => self.open_session(i),
-                None => self.open_preview(),
+                None => self.open_default_local(),
             }
         }
-        // ── 窗口控制键：与标签、工具按钮同处一行 ────────────────────
-        // 无边框窗口（见 main.rs 的 with_decorations(false)），最小化/最大化/关闭
-        // 必须自己画、自己发 ViewportCommand。
+        // ── 右端按钮群：终端搜索、设置，再加三个窗口控制键 ──────────────
+        // 无边框窗口（见 main.rs 的 with_decorations(false)），窗口键必须自己画、
+        // 自己发 ViewportCommand。工具键复用同一个整格高控件，五个键才会等大、同一条基准线。
         {
-            let cx = rect.right() - CAPTION_W;
-            let crect = Rect::from_min_max(pos2(cx, rect.top()), pos2(rect.right(), rect.bottom()));
-            let mut idx = 0usize;
-            let mut next = |ui: &mut Ui, label: &'static str, g: String| -> Option<egui::Response> {
-                let id = ui.scope_id().with(egui::IdSalt::new(format!("winbtn-{label}")));
-                let kind = match label {
-                    "min" => chrome::WinButton::Minimize,
-                    "max" => chrome::WinButton::Maximize,
-                    _ => chrome::WinButton::Close,
-                };
-                let r = chrome::win_button(ui, id, &g, kind, skin);
-                let _ = idx;
-                idx += 1;
-                Some(r)
-            };
-            in_rect(ui, "tab:caption", crect, |ui| {
+            let maxed = self.maximized;
+            let strip = Rect::from_min_max(
+                pos2(rect.right() - CAPTION_W - TOOL_W, rect.top()),
+                pos2(rect.right(), rect.bottom()),
+            );
+            in_rect(ui, "tab:caption", strip, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    if let Some(r) = next(ui, "min", icons.minimize()) {
-                        self.icon_rects.push(("win-min".into(), r.rect));
-                        if r.clicked() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                        }
+                    let cell = |ui: &mut Ui, key: &str, glyph: &str, kind: chrome::WinButton| {
+                        let id = ui.scope_id().with(egui::IdSalt::new(format!("cell-{key}")));
+                        chrome::win_button(ui, id, glyph, kind, skin)
+                    };
+                    let g = icons.search();
+                    let r = cell(ui, "search", &g, chrome::WinButton::Tool)
+                        .on_hover_text("在终端输出中搜索 (Ctrl+Shift+F)");
+                    self.icon_rects.push(("tb-search".into(), r.rect));
+                    if r.clicked() {
+                        open_term_search = true;
                     }
-                    if let Some(r) = next(ui, "max", if self.maximized { icons.restore() } else { icons.maximize() }) {
-                        self.icon_rects.push(("win-max".into(), r.rect));
-                        if r.clicked() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!self.maximized));
-                        }
+                    let g = icons.settings();
+                    let r = cell(ui, "settings", &g, chrome::WinButton::Tool).on_hover_text("设置 (Ctrl+,)");
+                    self.icon_rects.push(("tb-settings".into(), r.rect));
+                    if r.clicked() {
+                        open_settings = true;
                     }
-                    if let Some(r) = next(ui, "close", icons.close()) {
-                        self.icon_rects.push(("win-close".into(), r.rect));
-                        if r.clicked() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
+                    let g = icons.minimize();
+                    let r = cell(ui, "min", &g, chrome::WinButton::Minimize);
+                    self.icon_rects.push(("win-min".into(), r.rect));
+                    if r.clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
+                    let g = if maxed { icons.restore() } else { icons.maximize() };
+                    let r = cell(ui, "max", &g, chrome::WinButton::Maximize);
+                    self.icon_rects.push(("win-max".into(), r.rect));
+                    if r.clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxed));
+                    }
+                    let g = icons.close();
+                    let r = cell(ui, "close", &g, chrome::WinButton::Close);
+                    self.icon_rects.push(("win-close".into(), r.rect));
+                    if r.clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 });
             });
+            // 工具键的响应要等这一格画完再判：放在绘制之前会让本帧的点击落空
+            if open_term_search {
+                let a = self.active;
+                if let Some(t) = self.tabs.get_mut(a) {
+                    t.term.search.open = !t.term.search.open;
+                    if t.term.search.open {
+                        self.focus_term_search = Some(a);
+                    }
+                }
+            }
+            if open_settings {
+                self.overlay = Overlay::Settings;
+            }
         }
 
         // ── 拖动窗口：只有标题行里没被任何控件占用的空白处才生效 ──────
@@ -842,6 +816,7 @@ impl GlassSshApp {
         let mut fold_toggle: Option<String> = None;
         let mut open_all: Option<String> = None;
         let mut edit_group: Option<String> = None;
+        let mut open_local: Option<ShellKind> = None;
 
         in_rect(ui, "ui5:list_rect", list_rect, |ui| {
             ScrollArea::vertical().id_salt("sb-list").auto_shrink([false, false]).show(ui, |ui| {
@@ -851,6 +826,35 @@ impl GlassSshApp {
                         ui.label(WidgetText::from(if query_empty { "还没有保存的会话" } else { "没有匹配的会话" }).color(pal.text_dim));
                         ui.label(WidgetText::from("点击下方“新建会话”，或按 Ctrl-Shift-E 快速连接").color(pal.text_faint).size(prism::text::CAPTION2));
                     });
+                }
+                // 本机终端：直接起 ConPTY，不需要先建配置文件
+                self.local_row_rects.clear();
+                if !self.local_shells.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(WidgetText::from("本机终端").size(prism::text::CAPTION).color(pal.text_faint));
+                    for sh in self.local_shells.iter() {
+                        let name = sh.label();
+                        if !query_empty && !name.to_lowercase().contains(&self.sidebar_query.trim().to_lowercase()) {
+                            continue;
+                        }
+                        let resp = chrome::nav_item(
+                            ui,
+                            Id::unique(("local", sh.kind.id())),
+                            &icons.terminal(),
+                            &name,
+                            Some(&sh.path.to_string_lossy()),
+                            false,
+                            None,
+                            Some(pal.accent),
+                            0.0,
+                            skin,
+                        );
+                        self.local_row_rects.push((sh.kind.id().to_string(), resp.rect));
+                        if resp.clicked() {
+                            open_local = Some(sh.kind);
+                        }
+                    }
+                    ui.add_space(8.0);
                 }
                 for row in rows {
                   match row {
@@ -962,6 +966,10 @@ impl GlassSshApp {
                 }
             });
         });
+        if let Some(kind) = open_local {
+            self.drop_start_page();
+            self.open_local(kind);
+        }
         if let Some(id) = fold_toggle {
             log::info!("折叠分组 {id}");
             self.toggle_group(&id);
@@ -1511,11 +1519,18 @@ impl GlassSshApp {
                 ConnState::Authenticating => (pal.warn, "认证中…"),
                 ConnState::Failed(_) => (pal.err, "连接失败"),
                 ConnState::Closed => (pal.text_faint, "已断开"),
-                ConnState::Idle => (pal.accent, "预览"),
+                ConnState::Idle => (pal.accent, "空闲"),
             };
             bits.push(("\u{25cf}".to_string(), color, s_main));
             bits.push((text.to_string(), pal.text_dim, s_main));
-            let target = if t.preview { "本机渲染".to_string() } else { t.session.target() };
+            let target = if t.session.host.is_empty() {
+                match ShellKind::from_id(&t.session.local_shell) {
+                    Some(k) => k.label().to_string(),
+                    None => "本机终端".to_string(),
+                }
+            } else {
+                t.session.target()
+            };
             bits.push((target, pal.text, s_main));
             bits.push((format!("{}\u{00d7}{}", t.term.cols(), t.term.rows()), pal.text_faint, s_small));
             bits.push(("UTF-8".to_string(), pal.text_faint, s_small));
@@ -1894,7 +1909,7 @@ impl GlassSshApp {
             StartAct::Local => {
                 let a = self.active;
                 self.tabs.remove(a);
-                self.open_preview();
+                self.open_default_local();
             }
             StartAct::Close => {
                 let ctx = ui.ctx().clone();

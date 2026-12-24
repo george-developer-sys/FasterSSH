@@ -14,6 +14,7 @@
 
 **终端**
 - VT100/xterm 转义序列：SGR 256 色与真彩、DECSCUSR 光标形状、括号粘贴、SGR 鼠标上报、OSC 52 剪贴板、OSC 7 目录上报
+- 本机终端：ConPTY 直连 PowerShell 7 / Windows PowerShell / cmd / Git Bash，与 SSH 会话共用同一套渲染与分屏
 - 回滚缓冲区、搜索（区分大小写 / 全词 / 正则）、链接 Ctrl+点击
 - 一个标签内任意分屏（左右 / 上下），面板可最大化、可拖拽分隔条调比例
 - 标签可拖出成独立窗口，再收回主窗口
@@ -26,6 +27,7 @@
 - 口令与私钥口令用 Windows DPAPI 加密保存，只有当前 Windows 账户能解密
 
 **界面**
+- 无边框窗口：侧栏开关、会话标签、工具键与最小化 / 最大化 / 关闭同处一行，自己接管拖动、双击最大化与八方向缩放
 - 40+ 内置配色主题（One / Dracula / Nord / Catppuccin / Tokyo Night / GitHub / Gruvbox / Solarized …）+ 自定义主题
 - 界面所有颜色由主题的强调色派生，四种配色风格：鲜艳 / 沉浸 / 柔和 / 单色
 - 明暗两侧同等打磨，支持"浅色外壳 + 深色终端"混搭
@@ -110,14 +112,28 @@ export PATH="/c/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/T
 一个诚实的取舍：egui 的 glow 后端拿不到背景纹理，做不了真正的背景模糊与折射。
 所以这里的"玻璃"是用高 alpha 染色 + 受光描边 + 宽柔投影等效出来的，观感接近，但不是真玻璃。
 
+## 关于本机终端
+
+ConPTY 这一层直接用 [portable-pty](https://github.com/wez/wezterm)（MIT，wezterm 的 pty 组件），
+没有自己写 `CreatePseudoConsole`——伪终端的句柄继承与 EOF 语义是出了名的容易写错。
+shell 探测的候选路径、以及几条踩坑经验取自 [atlas-terminal](https://github.com/akrram0/atlas-terminal)（MIT）：
+
+- 绝不为 Git Bash 回退到 PATH 里的裸 `bash.exe`——那会命中 WindowsApps 的 WSL 转发器，在 ConPTY 下直接退出
+- GUI 进程继承的 PATH 是登录时的快照，所以探测与子进程环境都现读注册表的系统段 + 用户段
+- 中文 Windows 默认 GBK，PowerShell 要带 `[Console]::OutputEncoding=UTF8` 引导、cmd 要 `chcp 65001`，
+  否则 `dir` / `Get-ChildItem` 的中文全是乱码
+- 新标签的起始目录是用户主目录，不是程序自己的安装目录
+
 ## 测试覆盖到什么程度
 
-- `cargo test`：**282 passed / 0 failed**，release 构建 0 警告
+- `cargo test`：**295 passed / 0 failed**，release 构建 0 警告
 - `tests_audit.rs`：在 8 组「窗口尺寸 × UI 字号(14~24) × 侧栏宽度 × 明暗模式」组合下，
   逐个面板断言控件完整落在容器内、整行输入框两端对齐、文字没有画到自己的裁剪区外。
   这一层专门用来堵「换个字号就溢出 / 对不齐」那类问题。
 - `tests_flow.rs`：对着本机启动的真实 SSH 服务器跑日常流程——连接、认证、拆栏、
   端口转发、跳板、复用连接、拖出窗口。
+- `tests_local.rs`：对着本机真的起 ConPTY——跑命令、敲键入、解中文、拿退出码、
+  关标签后线程收工，以及 PowerShell 启动参数不报 ParserError。
 - `tests_drag.rs`：侧栏宽度调节的回归（拖拽跟手、双向、钳位、静置不回弹、两个胶囊输入框同规格）。
 
 已知限制：合成鼠标 / 滚轮事件在某些 Windows 配置上不能稳定送达应用窗口，

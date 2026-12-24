@@ -152,6 +152,16 @@ impl SshControl {
         SshControl { input, resize, shutdown, guard: None }
     }
 
+    /// 本机 shell 用的构造入口：终端层拿到的控制对象与 SSH 会话完全同型，
+    /// 只是另一端接的是 ConPTY 而不是远端 channel。
+    pub(crate) fn local(
+        input: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+        resize: tokio::sync::mpsc::Sender<(u32, u32)>,
+        shutdown: tokio::sync::mpsc::Sender<()>,
+    ) -> SshControl {
+        SshControl { input, resize, shutdown, guard: None }
+    }
+
     pub fn send_bytes(&self, data: &[u8]) {
         let _ = self.input.send(data.to_vec());
     }

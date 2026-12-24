@@ -576,6 +576,8 @@ fn selector_clicking_a_row_opens_that_profile() {
 #[test]
 fn sidebar_tree_group_header_collapses_and_expands() {
     let (ctx, mut app) = new_app();
+    // 本机终端那一节会把列表整体下移，这组用例只关心会话树的行命中，先把它藏起来
+    app.local_shells.clear();
     app.cfg.groups.push(ProfileGroup { id: "g1".into(), name: "机房A".into(), ..Default::default() });
     let mut s = Session::new("10.0.0.1", 22, "root");
     s.name = "node-1".into();
@@ -675,6 +677,8 @@ fn typing_a_new_group_name_in_the_form_creates_the_group() {
 fn virtual_group_header_can_be_collapsed() {
     // 会话里写了组名但没有建组（内置示例会话就是这样），标题行同样要能折叠
     let (ctx, mut app) = new_app();
+    // 本机终端那一节会把列表整体下移，这组用例只关心会话树的行命中，先把它藏起来
+    app.local_shells.clear();
     app.cfg.groups.clear();
     app.cfg.sessions.clear();
     let mut s = Session::new("", 22, "");
@@ -1104,8 +1108,8 @@ fn shift_click_extends_existing_selection() {
 #[test]
 fn pinned_tab_survives_bulk_close() {
     let (ctx, mut app) = new_app();
-    app.open_preview();
-    app.open_preview();
+    app.open_blank("预览");
+    app.open_blank("预览");
     idle(&ctx, &mut app, 2);
     assert_eq!(app.tabs.len(), 3);
     app.toggle_pin(1);
@@ -1128,7 +1132,7 @@ fn pinned_tab_survives_bulk_close() {
 fn cycle_tabs_respects_wrap_setting() {
     let (ctx, mut app) = new_app();
     for _ in 0..2 {
-        app.open_preview();
+        app.open_blank("预览");
     }
     idle(&ctx, &mut app, 2);
     let n = app.tabs.len();
@@ -1153,8 +1157,8 @@ fn cycle_tabs_respects_wrap_setting() {
 #[test]
 fn move_tab_reorders_and_keeps_active_tab() {
     let (ctx, mut app) = new_app();
-    app.open_preview();
-    app.open_preview();
+    app.open_blank("预览");
+    app.open_blank("预览");
     idle(&ctx, &mut app, 2);
     let ids: Vec<usize> = app.tabs.iter().map(|t| t.id).collect();
     app.active = 0;
@@ -1178,7 +1182,7 @@ fn last_tab_closes_window_instead_of_opening_preview() {
     assert!(app.tabs.is_empty(), "开启后关最后一个标签不应再自动开预览");
 
     app.cfg.settings.ui.last_tab_closes_window = false;
-    app.open_preview();
+    app.open_blank("预览");
     let n = app.tabs.len();
     app.close_tab(&ctx, n - 1);
     assert_eq!(app.tabs.len(), 1, "关闭时仍应保底开一个预览");
@@ -1209,8 +1213,8 @@ fn tabs_at_bottom_layout_still_works() {
 #[test]
 fn flex_tabs_fill_the_strip() {
     let (ctx, mut app) = new_app();
-    app.open_preview();
-    app.open_preview();
+    app.open_blank("预览");
+    app.open_blank("预览");
     app.cfg.settings.ui.flex_tabs = true;
     idle(&ctx, &mut app, 3);
     // 均分后每个标签更宽，靠右的部分也应能点中同一个标签
@@ -1405,6 +1409,31 @@ fn tab_bar_gear_and_search_work() {
 }
 
 #[test]
+fn tab_bar_right_cluster_is_five_equal_cells() {
+    let (ctx, mut app) = new_app();
+    idle(&ctx, &mut app, 2);
+    let get = |k: &str| app.icon_rects.iter().find(|(n, _)| n == k).map(|(_, r)| *r);
+    let keys = ["tb-search", "tb-settings", "win-min", "win-max", "win-close"];
+    let rects: Vec<egui::Rect> = keys.iter().map(|k| get(k).unwrap_or_else(|| panic!("应记录 {k} 按钮"))).collect();
+    assert!(get("tb-mode").is_none(), "明暗切换按钮已按要求移除");
+
+    let w0 = rects[0].width();
+    let h0 = rects[0].height();
+    for (k, r) in keys.iter().zip(&rects) {
+        // 五个键必须同宽同高、同一条上下边线，否则一眼就能看出大小不一
+        assert!((r.width() - w0).abs() <= 0.6, "{k} 宽度 {} 与 {w0} 不一致", r.width());
+        assert!((r.height() - h0).abs() <= 0.6, "{k} 高度 {} 与 {h0} 不一致", r.height());
+        assert!((r.top() - rects[0].top()).abs() <= 0.6, "{k} 上边没对齐");
+        assert!((r.bottom() - rects[0].bottom()).abs() <= 0.6, "{k} 下边没对齐");
+    }
+    for pair in rects.windows(2) {
+        assert!((pair[1].left() - pair[0].right()).abs() <= 0.6, "相邻两键之间不应有缝隙");
+    }
+    // 最右一个键要贴着窗口右端
+    assert!(rects[4].right() >= app.screen.right() - 1.0, "关闭键应贴到窗口右端");
+}
+
+#[test]
 fn every_settings_page_renders() {
     let (ctx, mut app) = new_app();
     app.overlay = Overlay::Settings;
@@ -1455,20 +1484,14 @@ fn dialogs_and_prompts_render_and_answer() {
 }
 
 #[test]
-fn appearance_toggle_switches_theme_pair_and_keeps_icons() {
+fn appearance_switch_rebuilds_theme_pair_and_keeps_icons() {
     let (ctx, mut app) = new_app();
     idle(&ctx, &mut app, 2);
     assert!(app.skin.pal.dark, "One Dark Pro 默认应是深色");
     let before = app.cfg.settings.theme.clone();
 
-    // 用记录下来的按钮矩形：标题行右侧的按钮群会因为窗口控制键整体左移，写死坐标必失效
-    let mt = *app
-        .icon_rects
-        .iter()
-        .find(|(k, _)| k == "tb-mode")
-        .map(|(_, r)| r)
-        .expect("应记录到明暗切换按钮矩形");
-    click_at(&ctx, &mut app, mt.center());
+    // 标题栏上的明暗切换按钮已按用户要求移除，这里直接走设置页同一条 API
+    app.set_appearance(&ctx, AppearanceMode::Light);
     idle(&ctx, &mut app, 3);
 
     assert!(!app.skin.pal.dark, "切换后界面应为浅色");
@@ -1485,14 +1508,7 @@ fn appearance_toggle_switches_theme_pair_and_keeps_icons() {
         );
     }
 
-    // 再切回深色（同样取记录矩形，不复用第一次的坐标）
-    let mt2 = *app
-        .icon_rects
-        .iter()
-        .find(|(k, _)| k == "tb-mode")
-        .map(|(_, r)| r)
-        .expect("应再次记录到明暗切换按钮矩形");
-    click_at(&ctx, &mut app, mt2.center());
+    app.set_appearance(&ctx, AppearanceMode::Dark);
     idle(&ctx, &mut app, 3);
     assert!(app.skin.pal.dark);
     assert_eq!(app.cfg.settings.theme, "one-dark-pro");
@@ -1756,7 +1772,7 @@ fn term_struct_is_not_shared_between_tabs() {
     // 每个标签必须有独立的终端实例，否则多标签会互相覆盖画面
     let (ctx, mut app) = new_app();
     let c = ctx.clone();
-    app.open_preview();
+    app.open_blank("预览");
     idle(&c, &mut app, 2);
     assert_eq!(app.tabs.len(), 2);
     app.tabs[0].term.vt.feed(b"\x1b[2J\x1b[HAAA\r\n");
@@ -1808,7 +1824,7 @@ fn find_tab_options(ctx: &Context, app: &mut GlassSshApp) -> Option<(usize, Pos2
 fn tab_options_button_opens_menu_and_closes_other_tabs() {
     let (ctx, mut app) = new_app();
     for _ in 0..2 {
-        app.open_preview();
+        app.open_blank("预览");
     }
     idle(&ctx, &mut app, 2);
     assert_eq!(app.tabs.len(), 3);
@@ -1853,8 +1869,8 @@ fn tab_options_button_opens_menu_and_closes_other_tabs() {
 #[test]
 fn tab_menu_actions_cover_rename_duplicate_and_side_close() {
     let (ctx, mut app) = new_app();
-    app.open_preview();
-    app.open_preview();
+    app.open_blank("预览");
+    app.open_blank("预览");
     idle(&ctx, &mut app, 2);
     let n = app.tabs.len();
 
@@ -1890,7 +1906,7 @@ fn tab_menu_actions_cover_rename_duplicate_and_side_close() {
 #[test]
 fn middle_click_on_tab_closes_it() {
     let (ctx, mut app) = new_app();
-    app.open_preview();
+    app.open_blank("预览");
     idle(&ctx, &mut app, 2);
     assert_eq!(app.tabs.len(), 2);
     let before = app.tabs.len();
@@ -1925,6 +1941,8 @@ fn middle_click_on_tab_closes_it() {
 fn group_header_row_is_clickable_across_its_width() {
     // 分组标题必须整行可点：之前只在文字那一点上能命中，真机上点不动
     let (ctx, mut app) = new_app();
+    // 本机终端那一节会把列表整体下移，这组用例只关心会话树的行命中，先把它藏起来
+    app.local_shells.clear();
     app.cfg.groups.clear();
     app.cfg.sessions.clear();
     let mut s = Session::new("", 22, "");
@@ -1950,7 +1968,7 @@ fn group_header_row_is_clickable_across_its_width() {
 #[test]
 fn background_bell_notifies_only_inactive_tabs() {
     let (ctx, mut app) = new_app();
-    app.open_preview();
+    app.open_blank("预览");
     idle(&ctx, &mut app, 2);
     assert_eq!(app.tabs.len(), 2);
     app.active = 1;

@@ -1,5 +1,6 @@
 //! 应用状态与逻辑（绘制在 ui.rs）。
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -36,6 +37,7 @@ use crate::config::*;
 use crate::fonts::FontEngine;
 use crate::chrome::Icons;
 use crate::chrome::Skin;
+use crate::shells::ShellKind;
 use crate::ssh::{self, AskKind, ConnState, HostKeyAnswer, SshEvent};
 use crate::term::vt::TermEvent;
 use crate::term::Term;
@@ -304,10 +306,24 @@ pub struct SelectorEntry {
 }
 
 
-/// 选择器第二行：user@host:port；没有主机的内置配置说明它是本机预览。
+/// shell 自己报上来的标题如果就是它的可执行文件路径，对用户毫无信息量
+/// （PowerShell 启动时正是这么干的），本机终端标签遇到这种标题要忽略掉。
+fn looks_like_self_path(title: &str) -> bool {
+    let t = title.trim().to_ascii_lowercase();
+    if !t.starts_with(|c: char| c.is_ascii_alphabetic()) || !t[1..].starts_with(':') {
+        return false;
+    }
+    let last = t.rsplit(['\\', '/']).next().unwrap_or("");
+    matches!(last, "pwsh.exe" | "powershell.exe" | "cmd.exe" | "bash.exe" | "conhost.exe")
+}
+
+/// 选择器第二行：user@host:port；没有主机的配置是本机终端，显示具体 shell。
 fn selector_sub(s: &crate::config::Session) -> String {
     if s.host.is_empty() {
-        return "本机终端预览".into();
+        return match ShellKind::from_id(&s.local_shell) {
+            Some(k) => format!("本机 · {}", k.label()),
+            None => "本机 · 默认 shell".to_string(),
+        };
     }
     let who = if s.user.is_empty() { s.host.clone() } else { format!("{}@{}", s.user, s.host) };
     format!("{who}:{}", if s.port == 0 { 22 } else { s.port })
@@ -554,6 +570,10 @@ pub struct GlassSshApp {
     pub foot_row_tops: Vec<(String, f32)>,
     /// 起始页上各命令按钮的位置（测试按它点，不猜像素）。
     pub start_buttons: Vec<(String, egui::Rect)>,
+    /// 探测到的本机 shell 缓存（探测要读注册表 + 翻目录，不能每帧来一遍）。
+    pub local_shells: Vec<crate::shells::LocalShell>,
+    /// 侧栏「本机终端」各行的命中矩形（与 start_buttons 同一套路，供点击与测试定位）。
+    pub local_row_rects: Vec<(String, egui::Rect)>,
     pub quick: String,
     pub editing: Session,
     pub edit_target: Option<usize>,
@@ -684,6 +704,8 @@ impl GlassSshApp {
             search_rect: None,
             foot_row_tops: Vec::new(),
             start_buttons: Vec::new(),
+            local_shells: crate::shells::detect(),
+            local_row_rects: Vec::new(),
             quick: String::new(),
             editing: Session::default(),
             edit_target: None,
@@ -784,7 +806,7 @@ impl GlassSshApp {
 
     // ---------------------------------------------------------- 标签页
 
-    /// 启动页设置生效：起始页 / 直接连某个目标 / 本机终端预览（Tabby 的 start-page）。
+    /// 启动页设置生效：起始页 / 直接连某个目标 / 本机终端（Tabby 的 start-page）。
     pub fn apply_startup_page(&mut self) {
         // Tabby 的 profile 自动连接：指定了启动配置文件就先连它。
         // 找不到了（会话被删）就退回默认行为，不能因为一条陈旧配置卡在空白窗口。
@@ -800,7 +822,7 @@ impl GlassSshApp {
             self.open_start_page();
             return;
         }
-        self.open_preview();
+        self.open_default_local();
     }
 
     /// 起始页标签（Tabby 的 StartPageComponent：logo + 命令按钮 + 快速连接）。
@@ -844,20 +866,64 @@ impl GlassSshApp {
             self.tabs.remove(a);
             self.active = self.active.min(self.tabs.len().saturating_sub(1));
             if self.tabs.is_empty() {
-                self.open_preview();
+                self.open_default_local();
             }
             let _ = ctx;
         }
     }
 
-    pub fn open_preview(&mut self) {
+    /// 设置里指定的默认本机 shell；没配或那个没装就自动挑一个。
+    pub fn default_shell_kind(&self) -> ShellKind {
+        let want = ShellKind::from_id(&self.cfg.settings.local.default_shell);
+        if let Some(k) = want {
+            if self.local_shells.iter().any(|s| s.kind == k) {
+                return k;
+            }
+        }
+        // detect() 已按「最新版 PowerShell → 系统 PowerShell → cmd → Git Bash」排好
+        self.local_shells
+            .first()
+            .map(|s| s.kind)
+            .unwrap_or_else(crate::shells::default_kind)
+    }
+
+    /// 重新探测可用 shell（启动时一次，设置页里还能手动再来一遍）。
+    pub fn refresh_local_shells(&mut self) {
+        self.local_shells = crate::shells::detect();
+    }
+
+    /// 取某个 shell 的启动信息；缓存里找不到就重探一次（刚装完的情况）。
+    fn cached_shell(&mut self, kind: ShellKind) -> Option<crate::shells::LocalShell> {
+        if let Some(s) = self.local_shells.iter().find(|s| s.kind == kind) {
+            return Some(s.clone());
+        }
+        self.refresh_local_shells();
+        self.local_shells.iter().find(|s| s.kind == kind).cloned()
+    }
+
+    pub fn open_default_local(&mut self) {
+        // 无头测试里不真的起进程：几百个用例各起一个 PowerShell 会把机器拖垮，
+        // 而它们要的只是一个普通标签。真实 ConPTY 路径由 FASTERSSH_TEST_PTY=1 打开，
+        // 见 tests_local.rs 里那几个会真的跑命令的用例。
+        #[cfg(test)]
+        if std::env::var_os("FASTERSSH_TEST_PTY").is_none() {
+            self.open_blank("本机终端");
+            return;
+        }
+        let kind = self.default_shell_kind();
+        self.open_local(kind);
+    }
+
+    /// 测试用的空白标签：不启动进程，只用来构造多标签场景。
+    #[cfg(test)]
+    pub fn open_blank(&mut self, name: &str) {
         let mut term = Term::new(100, 30, &self.cfg.settings.terminal);
         term.want_focus = true;
         let id = self.next_tab_id;
         self.next_tab_id += 1;
-        let mut tab = Tab {
+        self.tabs.push(Tab {
             id,
-            session: Session { name: "终端预览".into(), host: String::new(), ..Default::default() },
+            session: Session { name: name.to_string(), host: String::new(), ..Default::default() },
             preview: true,
             term,
             custom_title: None,
@@ -866,18 +932,130 @@ impl GlassSshApp {
             in_group: None,
             start_page: false,
             notice_ack: false,
-        };
-        tab.term.vt.feed(&demo_bytes());
-        self.tabs.push(tab);
+        });
         self.active = self.tabs.len() - 1;
+    }
+
+    /// 本机终端标签：起一个真实的 ConPTY shell。
+    pub fn open_local(&mut self, kind: ShellKind) {
+        let mut session = Session {
+            name: kind.label().to_string(),
+            host: String::new(),
+            local_shell: kind.id().to_string(),
+            ..Default::default()
+        };
+        // 起始目录取全局设置；没设就用用户主目录
+        let cwd = self.cfg.settings.local.cwd.trim().to_string();
+        if !cwd.is_empty() {
+            session.cwd = cwd;
+        }
+        let mut term = Term::new(100, 30, &self.cfg.settings.terminal);
+        term.want_focus = true;
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.tabs.push(Tab {
+            id,
+            session,
+            preview: false,
+            term,
+            custom_title: None,
+            pinned: false,
+            split: None,
+            in_group: None,
+            start_page: false,
+            notice_ack: false,
+        });
+        let idx = self.tabs.len() - 1;
+        self.active = idx;
+        let s = self.tabs[idx].session.clone();
+        self.connect_local(idx, &s);
+    }
+
+    /// 按配置文件开本机终端（空主机的配置文件走这条）。
+    pub fn open_local_for(&mut self, session: &Session) {
+        let kind = match ShellKind::from_id(&session.local_shell) {
+            Some(k) if self.local_shells.iter().any(|s| s.kind == k) => k,
+            _ => self.default_shell_kind(),
+        };
+        let mut s = session.clone();
+        s.local_shell = kind.id().to_string();
+        if s.name.is_empty() {
+            s.name = kind.label().to_string();
+        }
+        let mut term = Term::new(100, 30, &self.cfg.settings.terminal);
+        term.want_focus = true;
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        self.tabs.push(Tab {
+            id,
+            session: s.clone(),
+            preview: false,
+            term,
+            custom_title: None,
+            pinned: false,
+            split: None,
+            in_group: None,
+            start_page: false,
+            notice_ack: false,
+        });
+        let idx = self.tabs.len() - 1;
+        self.active = idx;
+        self.connect_local(idx, &s);
+    }
+
+    /// 起 ConPTY 并挂到指定标签上；失败就把原因写在终端画面里，不弹空标签。
+    fn connect_local(&mut self, tab: usize, session: &Session) {
+        if tab >= self.tabs.len() {
+            return;
+        }
+        let kind = match ShellKind::from_id(&session.local_shell) {
+            Some(k) if self.local_shells.iter().any(|s| s.kind == k) => k,
+            _ => self.default_shell_kind(),
+        };
+        let shell = self.cached_shell(kind);
+        let t = &mut self.tabs[tab];
+        let Some(shell) = shell else {
+            let msg = format!("没有检测到 {}，可能未安装或不在标准安装目录", kind.label());
+            t.term.reset();
+            t.term.state = ConnState::Failed(msg.clone());
+            t.term.error = Some(msg.clone());
+            t.term.vt.feed(format!("\r\n\u{1b}[31m{msg}\u{1b}[0m\r\n").as_bytes());
+            return;
+        };
+        let (cols, rows) = (t.term.cols() as u32, t.term.rows() as u32);
+        let cwd = {
+            let raw = session.cwd.trim();
+            if raw.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(raw))
+            }
+        };
+        match crate::local::spawn(&shell, cols, rows, cwd) {
+            Ok((control, rx)) => {
+                t.term.reset();
+                t.term.attach(control, rx);
+                t.term.login_scripts = Vec::new();
+                t.term.scripts_fired = Vec::new();
+                t.session = session.clone();
+                t.session.local_shell = kind.id().to_string();
+                t.preview = false;
+            }
+            Err(e) => {
+                t.term.reset();
+                t.term.state = ConnState::Failed(e.clone());
+                t.term.error = Some(e.clone());
+                t.term.vt.feed(format!("\r\n\u{1b}[31m无法启动 {}\u{1b}[0m\r\n{e}\r\n", shell.label()).as_bytes());
+            }
+        }
     }
 
     pub fn open_session(&mut self, index: usize) {
         let Some(session) = self.effective_session(index) else { return };
         let layout = session.layout.clone();
         if session.host.is_empty() {
-            // 没有主机 = 本地终端预览；带布局的配置文件仍要按布局铺开
-            self.open_preview();
+            // 没有主机 = 本机终端；带布局的配置文件仍要按布局铺开
+            self.open_local_for(&session);
             if !layout.is_empty() {
                 let idx = self.active;
                 self.apply_layout_at(idx, &layout);
@@ -1148,9 +1326,10 @@ impl GlassSshApp {
             notice_ack: false,
         });
         let new_idx = self.tabs.len() - 1;
-        if preview {
-            self.tabs[new_idx].term.vt.feed(&demo_bytes());
-        } else {
+        if !preview && session.host.is_empty() {
+            // 本机终端的面板再起一个 shell；起始页一类的占位标签不启动进程
+            self.connect_local(new_idx, &session);
+        } else if !preview {
             self.connect(new_idx, session.clone());
         }
         let ok = self.tabs[host]
@@ -1422,13 +1601,13 @@ impl GlassSshApp {
                 self.rename_draft = self.tab_title(i);
             }
             TabAct::Duplicate => {
-                if self.tabs[i].preview {
-                    self.open_preview();
-                } else {
-                    let id = self.tabs[i].session.id.clone();
-                    if let Some(idx) = self.cfg.sessions.iter().position(|x| x.id == id) {
-                        self.open_session(idx);
-                    }
+                let s = self.tabs[i].session.clone();
+                if self.tabs[i].start_page {
+                    self.open_start_page();
+                } else if s.host.is_empty() {
+                    self.open_local_for(&s);
+                } else if let Some(idx) = self.cfg.sessions.iter().position(|x| x.id == s.id) {
+                    self.open_session(idx);
                 }
             }
             TabAct::CloseOthers => {
@@ -1560,7 +1739,7 @@ impl GlassSshApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 return;
             }
-            self.open_preview();
+            self.open_default_local();
         }
         // 关掉当前标签之前的那个标签时，后面的会整体左移一位：只 clamp 不 decrement
         // 会让焦点跳到错误的标签（[A,B,C] 选中 B 关掉 A，焦点跑到 C 而不是 B）。
@@ -1657,13 +1836,11 @@ impl GlassSshApp {
         if a >= self.tabs.len() {
             return;
         }
-        if self.tabs[a].preview {
-            let bytes = demo_bytes();
-            self.tabs[a].term.reset();
-            self.tabs[a].term.vt.feed(&bytes);
+        let s = self.tabs[a].session.clone();
+        if s.host.is_empty() {
+            self.connect_local(a, &s);
             return;
         }
-        let s = self.tabs[a].session.clone();
         self.connect(a, s);
     }
 
@@ -1676,7 +1853,11 @@ impl GlassSshApp {
             }
         }
         if !t.session.disable_dynamic_title && !t.term.vt.grid.title.is_empty() {
-            return t.term.vt.grid.title.clone();
+            // PowerShell 启动时会把窗口标题设成自己的 exe 路径，标签上显示
+            // 「C:\Program Fil…」既没信息又难看；本机终端遇到这种标题就用 shell 名。
+            if !(t.session.host.is_empty() && looks_like_self_path(&t.term.vt.grid.title)) {
+                return t.term.vt.grid.title.clone();
+            }
         }
         t.session.display()
     }
@@ -1781,7 +1962,10 @@ impl GlassSshApp {
                 }
                 TermEvent::Title(t) => {
                     if let Some(tab) = self.tabs.get_mut(i) {
-                        tab.session.name = t;
+                        // 本机 shell 会把标题设成自己的 exe 路径，这种标题不该顶掉配置文件名
+                        if !(tab.session.host.is_empty() && looks_like_self_path(&t)) {
+                            tab.session.name = t;
+                        }
                     }
                 }
                 TermEvent::Bell => {
@@ -2432,53 +2616,6 @@ fn pick_spec(cfg: &AppConfig, id: &str) -> ThemeSpec {
 
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
-
-/// 预览标签使用的演示输出：颜色表、装饰字符、全角宽度、光标移动。
-pub fn demo_bytes() -> Vec<u8> {
-    let mut s = String::new();
-    s.push_str("\x1b[0m");
-    let boxw = 62usize;
-    let title = "FasterSSH 终端渲染预览 · 主题 / 字体 / 配色";
-    let tw: usize = title.chars().map(|c| unicode_width::UnicodeWidthChar::width(c).unwrap_or(1)).sum();
-    let pad = boxw.saturating_sub(tw + 2);
-    s.push_str(&format!("\x1b[1;36m╔{}╗\x1b[0m\r\n", "═".repeat(boxw)));
-    s.push_str(&format!("\x1b[1;36m║\x1b[0m {}{}\x1b[1;36m║\x1b[0m\r\n", title, " ".repeat(pad)));
-    s.push_str(&format!("\x1b[1;36m╚{}╝\x1b[0m\r\n\r\n", "═".repeat(boxw)));
-    s.push_str("\x1b[1mANSI 16 色\x1b[0m\r\n");
-    for row in 0..2u32 {
-        for i in 0..8u32 {
-            let code = if row == 0 { 30 + i } else { 90 + i };
-            s.push_str(&format!("\x1b[{code}m {:>2 } \x1b[0m", row * 8 + i));
-        }
-        s.push_str("\r\n");
-    }
-    s.push_str("\r\n\x1b[1m256 色\x1b[0m\r\n");
-    for i in 16..232u32 {
-        s.push_str(&format!("\x1b[48;5;{i}m  \x1b[0m"));
-        if (i - 15) % 36 == 0 {
-            s.push_str("\r\n");
-        }
-    }
-    s.push_str("\x1b[0m\r\n\r\n\x1b[1mTrue Color 渐变\x1b[0m\r\n");
-    for i in 0..46u32 {
-        let r = 255u32 - i * 5;
-        let g = 60u32 + i * 4;
-        let b = 120u32 + i * 2;
-        s.push_str(&format!("\x1b[48;2;{r};{g};{b}m \x1b[0m"));
-    }
-    s.push_str("\r\n\r\n");
-    s.push_str("\x1b[1m粗体\x1b[0m \x1b[2m暗淡\x1b[0m \x1b[3m斜体\x1b[0m \x1b[4m下划线\x1b[0m \x1b[9m删除线\x1b[0m \x1b[7m反显\x1b[0m \x1b[5m闪烁\x1b[0m\r\n\r\n");
-    s.push_str("\x1b[1;32m✔\x1b[0m 主题、字号、行高、字距可实时调整（\x1b[4mCtrl + ,\x1b[0m 打开设置）\r\n");
-    s.push_str("\x1b[1;33m✔\x1b[0m 全角对齐检查：\x1b[1m汉字测试ＡＢＣ\x1b[0m ┌─┬─┐ │中│文│ │ └─┴─┘\r\n");
-    s.push_str("\x1b[1;34m✔\x1b[0m 支持 DECSCUSR 光标形状、括号粘贴、SGR 鼠标上报、OSC 52 剪贴板\r\n\r\n");
-    s.push_str("\x1b[1;36m~/projects\x1b[0m\x1b[1;34m ❯ \x1b[0mls --color=always\r\n");
-    s.push_str("\x1b[1;34msrc/\x1b[0m      \x1b[1;34massets/\x1b[0m   \x1b[32mmain.rs\x1b[0m    \x1b[32mview.rs\x1b[0m\r\n");
-    s.push_str("\x1b[1;34mthemes/\x1b[0m   \x1b[35mCargo.toml\x1b[0m  \x1b[33mREADME.md\x1b[0m  \x1b[32mglass.rs\x1b[0m\r\n");
-    s.push_str("\x1b[1;34mssh/\x1b[0m      \x1b[2m(12 files, 1.4 MB)\x1b[0m\r\n");
-    s.push_str("\x1b[1;36m~/projects\x1b[0m\x1b[1;34m ❯ \x1b[0m");
-    s.into_bytes()
 }
 
 

@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 
 fn two_tabs() -> (Context, GlassSshApp) {
     let (ctx, mut app) = new_app();
-    app.open_preview();
-    app.open_preview();
+    app.open_blank("预览");
+    app.open_blank("预览");
     idle(&ctx, &mut app, 2);
     (ctx, app)
 }

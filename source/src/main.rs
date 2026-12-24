@@ -8,9 +8,11 @@ mod app;
 mod config;
 mod fonts;
 mod hotkeys;
+mod local;
 mod chrome;
 mod prism;
 mod settings;
+mod shells;
 mod split;
 mod ssh;
 mod term;
@@ -36,6 +38,8 @@ mod tests_fonts;
 mod tests_groups;
 #[cfg(test)]
 mod tests_hotkeys;
+#[cfg(test)]
+mod tests_local;
 #[cfg(test)]
 mod tests_input;
 #[cfg(test)]

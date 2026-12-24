@@ -516,6 +516,9 @@ fn flow_sidebar_filter_and_row_click_connects() {
     assert_eq!(hit_names(&app), vec!["a-web".to_string(), "b-db".to_string()], "无过滤时按名称排序");
 
     // 点第一行连接（web-01 指向 127.0.0.1，能真的连上）
+    // 先按名字过滤：本机终端那一节排在会话上面，不过滤会先命中它
+    app.sidebar_query = "a-web".into();
+    idle(&ctx, &mut app, 2);
     let connected = click_until(
         &ctx,
         &mut app,

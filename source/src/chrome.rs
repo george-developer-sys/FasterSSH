@@ -585,15 +585,17 @@ pub fn button(ui: &mut Ui, text: &str, opts: &UiButton, s: &Skin) -> Response {
     resp
 }
 
-/// 标题栏里的窗口控制按钮（最小化 / 最大化 / 关闭）。
+/// 标题栏里的整格高按钮（最小化 / 最大化 / 关闭，以及与它们并排的工具键）。
 ///
 /// 走 Windows 11 的观感而不是复用 `icon_button`：整格高、无圆角胶囊底、
 /// 悬停只加一层很淡的灰，关闭键悬停变红且字形转白——用户对这三个键的位置和
 /// 反馈是有肌肉记忆的，做成 iOS 圆钮会显得陌生。
+/// 标题栏里的整格高按钮。`Tool` 与窗口键同尺寸同反馈，但不带关闭键的红色。
 pub enum WinButton {
     Minimize,
     Maximize,
     Close,
+    Tool,
 }
 
 pub fn win_button(ui: &mut Ui, id: Id, glyph: &str, kind: WinButton, s: &Skin) -> Response {

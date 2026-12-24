@@ -474,6 +474,16 @@ impl Default for UiSettings {
     }
 }
 
+/// 本机终端（ConPTY）相关设置。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalSettings {
+    /// 默认本机 shell：`pwsh` / `powershell` / `cmd` / `gitbash`，空 = 自动挑最新版 PowerShell。
+    pub default_shell: String,
+    /// 新标签的起始目录，空 = 用户主目录。
+    pub cwd: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -484,6 +494,7 @@ pub struct Settings {
     pub fonts: FontSettings,
     pub terminal: TerminalSettings,
     pub ssh: SshSettings,
+    pub local: LocalSettings,
     pub ui: UiSettings,
 }
 
@@ -500,6 +511,11 @@ pub struct Session {
     pub id: String,
     pub name: String,
     pub host: String,
+    /// 本机终端类型（`pwsh` / `powershell` / `cmd` / `gitbash`）。
+    /// 只在 `host` 为空时有意义：空主机 = 本地 shell，不是某个远端。
+    /// 留空表示用设置里的默认本机 shell。
+    #[serde(default)]
+    pub local_shell: String,
     pub port: u16,
     pub user: String,
     /// 私钥路径（旧字段，等价于 private_keys 的第一项）。
@@ -1400,8 +1416,10 @@ fn demo_sessions() -> Vec<Session> {
         warn_on_close: None,
         behavior_on_end: SessionEnd::default(),
         id: "s-welcome".into(),
-        name: "欢迎使用 · 终端预览".into(),
+        name: "本机终端".into(),
         host: String::new(),
+        // 空 = 用设置里的默认本机 shell（装了就优先最新版 PowerShell）
+        local_shell: String::new(),
         port: 22,
         user: String::new(),
         group: "示例".into(),
