@@ -35,11 +35,12 @@
 
 ## 下载
 
-预编译二进制挂在 [Releases](../../releases)：
+预编译二进制挂在 [Releases](https://github.com/george-developer-sys/FasterSSH/releases)：
 
 - **便携版**：解压后双击 `FasterSSH.exe`，免安装、不写注册表，整个文件夹可以拷到 U 盘直接用
-- **安装版**：双击 `FasterSSH-0.1.0-win-x64-Setup.exe`（或 `.msi`），需要管理员权限；
-  安装到 `%ProgramFiles%\FasterSSH`，开始菜单有快捷方式，卸载走系统设置的应用列表
+- **安装版**：双击 `FasterSSH-0.1.0-win-x64-Setup.exe`（或 `.msi`）。向导会让你选安装目录、
+  勾选是否创建桌面快捷方式（默认不建；开始菜单快捷方式始终创建），点「安装」才请求管理员
+  权限并显示进度条，装完可选择直接运行。卸载走系统设置的应用列表
 
 ## 配置位置
 
@@ -68,7 +69,7 @@ FasterSSH.exe --theme <名>    用指定主题启动，例如 one-dark-pro
 ```sh
 cd source
 cargo build --release     # 产物 target/release/FasterSSH.exe
-cargo test                # 282 个测试
+cargo test                # 314 个测试
 ```
 
 需要 Rust 1.89+ 和 Windows 上的 MSVC 工具链（Visual Studio Build Tools 的「使用 C++ 的桌面开发」）。
@@ -138,7 +139,7 @@ Termius 只是收录方；剩下的是 Termius 自己的命名与取色，而 Te
 
 ## 测试覆盖到什么程度
 
-- `cargo test`：**297 passed / 0 failed**，release 构建 0 警告
+- `cargo test`：**314 passed / 0 failed**，release 构建 0 警告
 - `tests_audit.rs`：在 8 组「窗口尺寸 × UI 字号(14~24) × 侧栏宽度 × 明暗模式」组合下，
   逐个面板断言控件完整落在容器内、整行输入框两端对齐、文字没有画到自己的裁剪区外。
   这一层专门用来堵「换个字号就溢出 / 对不齐」那类问题。

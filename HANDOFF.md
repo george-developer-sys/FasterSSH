@@ -274,8 +274,10 @@ sha256sum portable/.../FasterSSH.exe _vfy/PFiles64/FasterSSH/FasterSSH.exe \
    上传公开产物需要用户明确点头（用户此前叫停过推送，这次才放行）。
 2. **没有做过一次真实的安装 → 卸载验证**：要弹 UAC 改用户机器，未擅自执行。
    `msiexec /a` 管理性解包验过包结构完整、载荷哈希正确。
-3. **`DesktopLink` 是 `Level="0"`**（`installer/product.wxs:118`），即安装器**默认不建桌面快捷方式**。
-   用户看到的桌面图标是手工建的。要不要改成默认创建，需用户决定。
+3. ~~**`DesktopLink` 是 `Level="0"`**（`installer/product.wxs:118`），即安装器**默认不建桌面快捷方式**。
+   用户看到的桌面图标是手工建的。要不要改成默认创建，需用户决定。~~
+   **已解决（2026-12-25 二轮）**：向导加了「创建桌面快捷方式」勾选框（默认不勾），
+   见 §13。
 4. **无边框窗口的系统级行为没专门验过**：Aero Snap 贴边、Win+方向键、任务栏右键菜单。
 5. **有一批设置功能正常但缺「翻转后断言行为变化」的测试**：
    `cursor_shape`、`blink_ms`、`padding`、`word_chars`、`triple_click_line`、`hide_scrollbar`、
@@ -320,3 +322,33 @@ cargo build --release # 期望 0 warning
 ```
 
 然后读一遍 `README.md`（功能与来源说明）和 `installer/README.md`（打包与 WiX 限制）。
+
+---
+
+## 13. 接手更新（2026-12-25 二轮：安装向导重做）
+
+按用户要求把 Setup.exe 从「弹目录框→msiexec」升级为标准向导：
+**欢迎 → 选目录 + 可选桌面快捷方式（默认不勾）→ 点「安装」才 UAC 提权 → 自绘进度条 →
+完成页可选运行软件**。快速启动栏一项经用户确认删除（Win11 无官方实现）。
+
+- 技术路线：eframe 0.38（钉死 `=0.38.0`，0.38.1 有 API 漂移）自绘向导；
+  两阶段提权（UI 进程非提权，点安装后 `ShellExecuteExW(runas)` 重启自己带
+  `--install-internal <hex编码的属性串>`——属性串里有反斜杠+引号，走命令行必碎，hex 是唯一稳的）；
+  MSI 用 in-process `MsiInstallProductW` 驱动，进度从 `MsiSetExternalUIRecord` 回调来。
+- MSI 侧：`DesktopLink` 改为 Main 的子功能 + `Level="2" Display="hidden"` +
+  独立 `DesktopComponents` 组；开=传 `ADDLOCAL=Main,DesktopLink`。三条硬坑的实测结论写在
+  `installer/README.md`（Level=0 连 ADDLOCAL 都选不中 / WiX 裁顶层 Level=0 功能 /
+  组件放错组开关失效）。
+- MSI FFI 签名陷阱（全部以 SDK `Msi.h` 为准，凭记忆写连翻三轮车）：
+  `MSIHANDLE` 是 u32；`MsiSetExternalUIRecord` 是 4 参数、回调收
+  `(ctx, iMessageType, hRecord)` 三参；消息号是 `0xNN000000` 形态、
+  LOGMODE=`1<<(号>>24)`；PROGRESS 字段 1 是子类型不是位标志；
+  **必须同时 `MsiSetInternalUI(NONE)`**，否则系统另弹进度框。
+- 测试钩子：`FASTERSSH_SETUP_MSI=<路径>` 让向导装指定包（同 `FASTERSSH_TEST_PTY` 惯例）。
+  进度链路用它 + perUser 大文件包验证：`cargo test -- --ignored probe_progress`
+  （会真装真卸测试产品，跑完查注册表确认无残留）。
+- 验证状态：launcher 8 单测 + 1 探针全绿、release 0 警告；向导页无头越界断言
+  （`wizard_pages_render_inside_window`）；ADDLOCAL 开/关两条路径用 perUser 镜像包
+  实测桌面快捷方式出现/不出现；收口哈希链（Setup→MSI→/a 解包→portable exe）全对。
+- 未验证：真实提权安装（弹 UAC）留给人工，见交付说明；perMachine 非提权时 MSI 走
+  服务端会话，进度消息不回客户端——提权子进程里才是客户端进程内会话，回调才有数据。

@@ -54,6 +54,18 @@
 
     <Feature Id="Main" Title="FasterSSH 主程序" Level="1" Display="expand" AllowAbsent="no">
       <ComponentGroupRef Id="AppComponents" />
+      <!--
+        桌面快捷方式：默认不装，由安装向导在命令行打开：
+            msiexec /i FasterSSH.msi ADDLOCAL=Main,DesktopLink
+        两条实测出来的硬规则（2026-12-25）：
+        1. Level=0 的功能连 ADDLOCAL 都选不中，必须用「Level 大于 INSTALLLEVEL(默认 1)」
+           才是「默认不装但可显式安装」，所以这里用 Level=2；
+        2. WiX v5 会把 Level=0 的顶层孤立功能整个从 Feature 表裁掉，所以它必须挂在
+           Main 下面当子功能。Display=hidden 让它不出现在任何功能选择 UI 里。
+      -->
+      <Feature Id="DesktopLink" Title="创建桌面快捷方式" Level="2" Display="hidden" AllowAbsent="yes">
+        <ComponentGroupRef Id="DesktopComponents" />
+      </Feature>
     </Feature>
   </Package>
 
@@ -77,7 +89,6 @@
                     Directory="APPMENUFOLDER"
                     WorkingDirectory="INSTALLFOLDER"
                     Advertise="no" />
-          <!-- 桌面快捷方式做成可选功能，默认不勾 -->
         </File>
         <!-- 卸载时把安装目录一并删掉，别留空壳目录 -->
         <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
@@ -95,14 +106,23 @@
                        Value="0.1.0"
                        Action="write" />
       </Component>
+    </ComponentGroup>
+  </Fragment>
 
+  <!--
+    桌面快捷方式单独成组：绝不能放进 AppComponents——Main 通过 ComponentGroupRef
+    引用整组，放进去就等于无条件安装，ADDLOCAL 开关彻底失效（实测 2026-12-25）。
+  -->
+  <Fragment>
+    <ComponentGroup Id="DesktopComponents">
       <Component Id="DesktopShortcut" Guid="*" Directory="DesktopFolder">
         <Shortcut Id="DesktopShortcut"
                   Name="FasterSSH"
                   Target="[INSTALLFOLDER]FasterSSH.exe"
                   WorkingDirectory="INSTALLFOLDER" />
         <RemoveFolder Id="RemoveDesktopShortcut" On="uninstall" />
-        <RegistryValue Root="HKCU"
+        <!-- 每机器安装以提权上下文运行，键路径放 HKLM 才与包作用域一致 -->
+        <RegistryValue Root="HKLM"
                        Key="Software\FasterSSH"
                        Name="DesktopShortcut"
                        Type="integer"
@@ -111,12 +131,5 @@
                        KeyPath="yes" />
       </Component>
     </ComponentGroup>
-  </Fragment>
-
-  <!-- 桌面快捷方式作为可选功能 -->
-  <Fragment>
-    <Feature Id="DesktopLink" Title="创建桌面快捷方式" Level="0" AllowAbsent="yes">
-      <ComponentRef Id="DesktopShortcut" />
-    </Feature>
   </Fragment>
 </Wix>

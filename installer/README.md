@@ -5,8 +5,43 @@
 | 文件 | 说明 |
 | --- | --- |
 | `FasterSSH-0.1.0-win-x64.msi` | WiX 5 编出来的标准 Windows Installer（每机器安装，64 位） |
-| `FasterSSH-0.1.0-win-x64-Setup.exe` | 双击即装的向导：把同一个 MSI 嵌在自己里面，运行时释放到 `%TEMP%\FasterSSH-setup\` 再交给 `msiexec /i` 绝对路径安装。卸载入口仍然只有 “应用和功能” 里的 FasterSSH 一项 |
+| `FasterSSH-0.1.0-win-x64-Setup.exe` | 安装向导（eframe 自绘，内嵌同一个 MSI）：欢迎 → 选安装目录 + 可选桌面快捷方式（默认不勾）→ 点「安装」才触发 UAC 提权 → 自绘进度条（in-process `MsiInstallProduct` + 外部 UI 回调）→ 完成页可选「运行 FasterSSH」。卸载入口仍是「设置 → 应用」里的 FasterSSH |
 | `..\FasterSSH-0.1.0-portable-win-x64.zip` | 便携版（`portable/FasterSSH/` 目录打包）。二进制与安装包都在 `.gitignore` 里，发布时挂 GitHub Releases，不进版本库 |
+
+## Setup.exe 命令行
+
+```
+FasterSSH-Setup.exe                          打开安装向导
+FasterSSH-Setup.exe --silent [--dir X] [--desktop]   不弹向导，直接提权静默安装（脚本用）
+FasterSSH-Setup.exe --extract-only <绝对路径>        仅释放内嵌 MSI（验证用，必须给绝对路径）
+FasterSSH-Setup.exe --install-internal <hex>         提权子进程内部模式（向导自己调用，勿手用）
+```
+
+桌面快捷方式由 MSI 的可选功能 `DesktopLink` 承载：默认不装，向导勾选后传
+`ADDLOCAL=Main,DesktopLink`。两个实测硬坑（2026-12-25）：
+
+1. **`Level="0"` 的功能连 ADDLOCAL 都选不中**——「默认不装但可显式安装」要用
+   `Level="2" Display="hidden"`（大于默认 INSTALLLEVEL=1）。
+2. **WiX v5 会把 `Level="0"` 的顶层孤立功能整个从 Feature 表裁掉**，所以 `DesktopLink`
+   必须写成 `Main` 的子功能。
+3. 快捷方式组件必须放在**独立的 ComponentGroup** 里——放进 `AppComponents` 会被
+   Main 的 `ComponentGroupRef` 无条件带进去，开关形同虚设。
+
+向导驱动 MSI 用的是 in-process API，三个签名陷阱（凭记忆写必翻车，全部以
+`E:\Windows Kits\10\Include\10.0.28000.0\um\Msi.h` 为准）：
+
+- `MSIHANDLE` 是 **32 位 DWORD**，不是指针；声明成指针回调一触发就 AV。
+- `MsiSetExternalUIRecord` 有 **4 个参数**（第 4 个是出参 prev handler），
+  回调签名是 `(LPVOID ctx, UINT iMessageType, MSIHANDLE hRecord)`。
+- 消息号是高位字节形态（`INSTALLMESSAGE_PROGRESS = 0x0A000000`），
+  `INSTALLLOGMODE_* = 1 << (消息号>>24)`；PROGRESS 记录字段 1 是**子类型**
+  （0=Reset/字段2=总刻度，2=ProgressReport/字段2=本次增量，3=总数增加），不是位标志。
+- 必须 `MsiSetInternalUI(INSTALLUILEVEL_NONE)` + 注册外部回调**两者都做**：
+  只注册回调不关内置 UI，系统会另弹自己的进度框。
+
+验证进度链路（不动系统）：造一个 perUser 大文件包，
+`FASTERSSH_SETUP_MSI=<路径> cargo test -- --ignored --nocapture probe_progress`
+——这是测试钩子，与主程序 `FASTERSSH_TEST_PTY` 同一惯例。
 
 ## 重建步骤
 

@@ -2,10 +2,15 @@
 name = "fasterssh-setup"
 version = "0.1.0"
 edition = "2021"
-description = "FasterSSH 安装向导启动器：内嵌 MSI，双击调用 Windows 安装程序"
+description = "FasterSSH 安装向导：内嵌 MSI，自绘向导页与进度条"
+
+[dependencies]
+# 与主程序 Cargo.lock 钉在同一补丁版本，避开 0.38.1 的 API 漂移
+eframe = "=0.38.0"
 
 [profile.release]
 opt-level = "z"
 lto = true
 strip = true
 panic = "abort"
+codegen-units = 1
