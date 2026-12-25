@@ -55,6 +55,13 @@
     <Feature Id="Main" Title="FasterSSH 主程序" Level="1" Display="expand" AllowAbsent="no">
       <ComponentGroupRef Id="AppComponents" />
       <!--
+        开始菜单快捷方式：默认装（Level=1 ≤ INSTALLLEVEL），向导取消勾选时
+        用 ADDLOCAL 排除（ADDLOCAL 列出的功能才装，没列的默认不装）。
+      -->
+      <Feature Id="StartMenuLink" Title="创建开始菜单快捷方式" Level="1" Display="hidden" AllowAbsent="yes">
+        <ComponentGroupRef Id="StartMenuComponents" />
+      </Feature>
+      <!--
         桌面快捷方式：默认不装，由安装向导在命令行打开：
             msiexec /i FasterSSH.msi ADDLOCAL=Main,DesktopLink
         两条实测出来的硬规则（2026-12-25）：
@@ -83,13 +90,7 @@
   <Fragment>
     <ComponentGroup Id="AppComponents" Directory="INSTALLFOLDER">
       <Component Id="FasterSSHExe" Guid="*">
-        <File Id="FasterSSH_exe" Source="..\portable\FasterSSH\FasterSSH.exe" KeyPath="yes">
-          <Shortcut Id="StartMenuShortcut"
-                    Name="FasterSSH"
-                    Directory="APPMENUFOLDER"
-                    WorkingDirectory="INSTALLFOLDER"
-                    Advertise="no" />
-        </File>
+        <File Id="FasterSSH_exe" Source="..\portable\FasterSSH\FasterSSH.exe" KeyPath="yes" />
         <!-- 卸载时把安装目录一并删掉，别留空壳目录 -->
         <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
         <!-- 记录安装位置，供卸载与修复时定位 -->
@@ -105,6 +106,30 @@
                        Type="string"
                        Value="0.1.0"
                        Action="write" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+
+  <!--
+    开始菜单快捷方式独立成组（同 DesktopComponents 的教训：混进 AppComponents
+    就会被 Main 无条件带上，勾选框形同虚设）。
+  -->
+  <Fragment>
+    <ComponentGroup Id="StartMenuComponents">
+      <Component Id="StartMenuShortcut" Guid="*" Directory="APPMENUFOLDER">
+        <Shortcut Id="StartMenuShortcut"
+                  Name="FasterSSH"
+                  Target="[INSTALLFOLDER]FasterSSH.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Advertise="no" />
+        <RemoveFolder Id="RemoveAppMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKLM"
+                       Key="Software\FasterSSH"
+                       Name="StartMenuShortcut"
+                       Type="integer"
+                       Value="1"
+                       Action="write"
+                       KeyPath="yes" />
       </Component>
     </ComponentGroup>
   </Fragment>

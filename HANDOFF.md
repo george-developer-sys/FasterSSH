@@ -335,10 +335,13 @@ cargo build --release # 期望 0 warning
   两阶段提权（UI 进程非提权，点安装后 `ShellExecuteExW(runas)` 重启自己带
   `--install-internal <hex编码的属性串>`——属性串里有反斜杠+引号，走命令行必碎，hex 是唯一稳的）；
   MSI 用 in-process `MsiInstallProductW` 驱动，进度从 `MsiSetExternalUIRecord` 回调来。
-- MSI 侧：`DesktopLink` 改为 Main 的子功能 + `Level="2" Display="hidden"` +
-  独立 `DesktopComponents` 组；开=传 `ADDLOCAL=Main,DesktopLink`。三条硬坑的实测结论写在
-  `installer/README.md`（Level=0 连 ADDLOCAL 都选不中 / WiX 裁顶层 Level=0 功能 /
-  组件放错组开关失效）。
+- MSI 侧：`StartMenuLink`（Level=1，默认装、可摘除）与 `DesktopLink`（Level=2，默认不装、可加上）
+  都是 Main 的子功能 + 独立 ComponentGroup + `Display="hidden"`；向导始终显式传
+  `ADDLOCAL=Main[,StartMenuLink][,DesktopLink]`。实测硬坑：Level=0 连 ADDLOCAL 都选不中、
+  WiX v5 裁顶层 Level=0 功能、组件混进 AppComponents 会绕过开关、
+  **SHELLEXECUTEINFOW 字段顺序必须照抄 SDK shellapi.h（x64 sizeof=112），错一个字段
+  runas 直接 ERROR_ACCESS_DENIED 且不弹 UAC**（用户实测翻车后修复，有单测盯尺寸）。
+- 快捷方式勾选框：开始菜单默认勾、桌面默认不勾（用户明确要求两者都可选，2026-12-25）。
 - MSI FFI 签名陷阱（全部以 SDK `Msi.h` 为准，凭记忆写连翻三轮车）：
   `MSIHANDLE` 是 u32；`MsiSetExternalUIRecord` 是 4 参数、回调收
   `(ctx, iMessageType, hRecord)` 三参；消息号是 `0xNN000000` 形态、
@@ -347,8 +350,9 @@ cargo build --release # 期望 0 warning
 - 测试钩子：`FASTERSSH_SETUP_MSI=<路径>` 让向导装指定包（同 `FASTERSSH_TEST_PTY` 惯例）。
   进度链路用它 + perUser 大文件包验证：`cargo test -- --ignored probe_progress`
   （会真装真卸测试产品，跑完查注册表确认无残留）。
-- 验证状态：launcher 8 单测 + 1 探针全绿、release 0 警告；向导页无头越界断言
-  （`wizard_pages_render_inside_window`）；ADDLOCAL 开/关两条路径用 perUser 镜像包
-  实测桌面快捷方式出现/不出现；收口哈希链（Setup→MSI→/a 解包→portable exe）全对。
+- 验证状态：launcher 10 单测 + 1 探针全绿、release 0 警告；向导页无头越界断言
+  （`wizard_pages_render_inside_window`）；快捷方式开关用 perUser 镜像包跑了
+  五场景矩阵（默认/仅开始/仅桌面/都不勾/全勾），卸载后文件、注册表零残留；
+  收口哈希链（Setup→MSI→/a 解包→portable exe）全对。
 - 未验证：真实提权安装（弹 UAC）留给人工，见交付说明；perMachine 非提权时 MSI 走
   服务端会话，进度消息不回客户端——提权子进程里才是客户端进程内会话，回调才有数据。

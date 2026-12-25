@@ -5,27 +5,32 @@
 | 文件 | 说明 |
 | --- | --- |
 | `FasterSSH-0.1.0-win-x64.msi` | WiX 5 编出来的标准 Windows Installer（每机器安装，64 位） |
-| `FasterSSH-0.1.0-win-x64-Setup.exe` | 安装向导（eframe 自绘，内嵌同一个 MSI）：欢迎 → 选安装目录 + 可选桌面快捷方式（默认不勾）→ 点「安装」才触发 UAC 提权 → 自绘进度条（in-process `MsiInstallProduct` + 外部 UI 回调）→ 完成页可选「运行 FasterSSH」。卸载入口仍是「设置 → 应用」里的 FasterSSH |
+| `FasterSSH-0.1.0-win-x64-Setup.exe` | 安装向导（eframe 自绘，内嵌同一个 MSI）：欢迎 → 选安装目录 + 勾选「开始菜单快捷方式」（默认勾）与「桌面快捷方式」（默认不勾）→ 点「安装」才触发 UAC 提权 → 自绘进度条（in-process `MsiInstallProduct` + 外部 UI 回调）→ 完成页可选「运行 FasterSSH」。卸载入口仍是「设置 → 应用」里的 FasterSSH |
 | `..\FasterSSH-0.1.0-portable-win-x64.zip` | 便携版（`portable/FasterSSH/` 目录打包）。二进制与安装包都在 `.gitignore` 里，发布时挂 GitHub Releases，不进版本库 |
 
 ## Setup.exe 命令行
 
 ```
 FasterSSH-Setup.exe                          打开安装向导
-FasterSSH-Setup.exe --silent [--dir X] [--desktop]   不弹向导，直接提权静默安装（脚本用）
+FasterSSH-Setup.exe --silent [--dir X] [--desktop] [--no-startmenu]  不弹向导，直接提权静默安装（脚本用）
 FasterSSH-Setup.exe --extract-only <绝对路径>        仅释放内嵌 MSI（验证用，必须给绝对路径）
 FasterSSH-Setup.exe --install-internal <hex>         提权子进程内部模式（向导自己调用，勿手用）
 ```
 
-桌面快捷方式由 MSI 的可选功能 `DesktopLink` 承载：默认不装，向导勾选后传
-`ADDLOCAL=Main,DesktopLink`。两个实测硬坑（2026-12-25）：
+两个快捷方式都是 MSI 可选功能，向导始终显式传 ADDLOCAL（列出的才装）：
+默认 `ADDLOCAL=Main,StartMenuLink`；勾桌面加 `,DesktopLink`；取消开始菜单则从列表去掉。
+四条实测硬坑（2026-12-25，perUser 镜像包五场景矩阵验证过）：
 
 1. **`Level="0"` 的功能连 ADDLOCAL 都选不中**——「默认不装但可显式安装」要用
-   `Level="2" Display="hidden"`（大于默认 INSTALLLEVEL=1）。
-2. **WiX v5 会把 `Level="0"` 的顶层孤立功能整个从 Feature 表裁掉**，所以 `DesktopLink`
+   `Level="2" Display="hidden"`（大于默认 INSTALLLEVEL=1）；「默认装但可摘除」用 `Level="1"`。
+2. **WiX v5 会把 `Level="0"` 的顶层孤立功能整个从 Feature 表裁掉**，所以可选功能
    必须写成 `Main` 的子功能。
 3. 快捷方式组件必须放在**独立的 ComponentGroup** 里——放进 `AppComponents` 会被
-   Main 的 `ComponentGroupRef` 无条件带进去，开关形同虚设。
+   Main 的 `ComponentGroupRef` 无条件带进去，勾选框形同虚设。
+4. **`SHELLEXECUTEINFOW` 字段顺序以 SDK shellapi.h 为准**（x64 sizeof=112：nShow 之后是
+   hInstApp、lpIDList、lpClass、hkeyClass、dwHotKey，再 hIcon/hMonitor 联合体、hProcess）。
+   排错一个字段，`ShellExecuteExW(runas)` 直接 FALSE+`ERROR_ACCESS_DENIED`、UAC 根本不弹；
+   `shellexecutew_struct_matches_sdk_layout` 单测盯着尺寸。
 
 向导驱动 MSI 用的是 in-process API，三个签名陷阱（凭记忆写必翻车，全部以
 `E:\Windows Kits\10\Include\10.0.28000.0\um\Msi.h` 为准）：

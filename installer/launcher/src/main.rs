@@ -65,7 +65,10 @@ const MSUILEVEL_NONE: u32 = 0;
 const SW_SHOW: i32 = 5;
 const ERROR_CANCELLED: u32 = 1223;
 
-/// SHELLEXECUTEINFOW（x64 布局，cbSize = 104）。
+/// SHELLEXECUTEINFOW —— 字段顺序与 x64 sizeof=112 以 SDK shellapi.h 原文为准：
+/// cbSize,fMask,hwnd,verb,file,params,dir,nShow | hInstApp,lpIDList,lpClass,
+/// hkeyClass,dwHotKey | union{hIcon,hMonitor} | hProcess。
+/// 凭记忆排字段（比如把 hInstApp 排到 hkeyClass 后面）会让 API 直接 FALSE+5。
 #[repr(C)]
 struct ShellExecuteInfoW {
     cb_size: u32,
@@ -77,13 +80,14 @@ struct ShellExecuteInfoW {
     lp_directory: *const u16,
     n_show: i32,
     _pad: u32,
-    hkey_class: *mut c_void,
     h_instapp: *mut c_void,
     lp_idlist: *mut c_void,
-    h_monitor: *mut c_void,
-    dw_type: usize,
-    i_icon: u32,
+    lp_class: *const u16,
+    hkey_class: *mut c_void,
     dw_hotkey: u32,
+    _pad2: u32,
+    h_icon_or_monitor: *mut c_void,
+    h_process: *mut c_void,
 }
 
 #[repr(C)]
@@ -302,12 +306,24 @@ fn normalize_dir(p: &Path) -> String {
     s
 }
 
-fn build_props(dir: &str, desktop: bool) -> String {
-    let mut props = format!("INSTALLFOLDER=\"{dir}\"");
-    if desktop {
-        props.push_str(" ADDLOCAL=Main,DesktopLink");
+fn build_props(dir: &str, desktop: bool, startmenu: bool) -> String {
+    // ADDLOCAL 一旦给出，只有列出的功能会装——所以开始菜单要显式带上或省略。
+    let mut addlocal = vec!["Main"];
+    if startmenu {
+        addlocal.push("StartMenuLink");
     }
-    props
+    if desktop {
+        addlocal.push("DesktopLink");
+    }
+    format!("INSTALLFOLDER=\"{dir}\" ADDLOCAL={}", addlocal.join(","))
+}
+
+/// 从属性串里查 ADDLOCAL 是否包含某功能；没有 ADDLOCAL 时按 MSI 默认级别推断。
+fn props_has_feature(props: &str, feature: &str, default: bool) -> bool {
+    match props.split_whitespace().find_map(|t| t.strip_prefix("ADDLOCAL=")) {
+        Some(v) => v.split(',').any(|f| f == feature),
+        None => default,
+    }
 }
 
 fn props_dir(props: &str) -> String {
@@ -380,10 +396,10 @@ fn prop_entries(props: &str) -> Vec<String> {
     out
 }
 
-/// 用 runas 重启自身执行安装。返回 Ok(()) 表示子进程已启动（本进程随即退出）；
-/// Err(true) 表示用户在 UAC 里点了「否」。
-fn relaunch_elevated(props: &str) -> Result<(), bool> {
-    let exe = std::env::current_exe().map_err(|_| false)?;
+/// 用 runas 重启自身执行安装。Ok(()) 表示子进程已启动（本进程随即退出）；
+/// Err(lasterr)：1223 = 用户在 UAC 里点了「否」，其余为真实失败码。
+fn relaunch_elevated(props: &str) -> Result<(), u32> {
+    let exe = std::env::current_exe().map_err(|_| 0u32)?;
     let params = wide(&format!("--install-internal {}", hex_encode(props.as_bytes())));
     let file = wide(&exe.to_string_lossy());
     let verb = wide("runas");
@@ -397,19 +413,20 @@ fn relaunch_elevated(props: &str) -> Result<(), bool> {
         lp_directory: std::ptr::null(),
         n_show: SW_SHOW,
         _pad: 0,
-        hkey_class: std::ptr::null_mut(),
         h_instapp: std::ptr::null_mut(),
         lp_idlist: std::ptr::null_mut(),
-        h_monitor: std::ptr::null_mut(),
-        dw_type: 0,
-        i_icon: 0,
+        lp_class: std::ptr::null(),
+        hkey_class: std::ptr::null_mut(),
         dw_hotkey: 0,
+        _pad2: 0,
+        h_icon_or_monitor: std::ptr::null_mut(),
+        h_process: std::ptr::null_mut(),
     };
     let ok = unsafe { ShellExecuteExW(&mut sei) };
     if ok != 0 {
         Ok(())
     } else {
-        Err(unsafe { GetLastError() } == ERROR_CANCELLED)
+        Err(unsafe { GetLastError() })
     }
 }
 
@@ -489,6 +506,7 @@ struct Wizard {
     page: Page,
     dir: String,
     desktop: bool,
+    startmenu: bool,
     /// 提权子进程收到的属性串（欢迎/选项页为空）。
     props: String,
     msi_path: PathBuf,
@@ -512,6 +530,7 @@ impl Wizard {
             page: Page::Welcome,
             dir: default_install_dir(),
             desktop: false,
+            startmenu: true,
             props: String::new(),
             msi_path: PathBuf::new(),
             owned_msi: true,
@@ -523,18 +542,20 @@ impl Wizard {
 
     fn new_installer(props: String) -> Self {
         let msi = staged();
-        let w = Self {
+        let desktop = props_has_feature(&props, "DesktopLink", false);
+        let startmenu = props_has_feature(&props, "StartMenuLink", true);
+        Self {
             page: Page::Installing,
             dir: props_dir(&props),
-            desktop: props.contains("ADDLOCAL=Main,DesktopLink"),
+            desktop,
+            startmenu,
             props,
             msi_path: msi,
             owned_msi: true,
             open_app: true,
             notice: None,
             install_started: false,
-        };
-        w
+        }
     }
 
     fn progress(&self) -> (f32, String) {
@@ -635,11 +656,11 @@ impl Wizard {
                         self.notice = Some("安装路径包含非法字符。".into());
                         return;
                     }
-                    let props = build_props(&normalize_dir(Path::new(&dir)), self.desktop);
+                    let props = build_props(&normalize_dir(Path::new(&dir)), self.desktop, self.startmenu);
                     match relaunch_elevated(&props) {
                         Ok(()) => std::process::exit(0),
-                        Err(true) => self.notice = Some("需要管理员权限才能安装，已取消。".into()),
-                        Err(false) => self.notice = Some("无法启动安装程序（ShellExecute 失败）。".into()),
+                        Err(ERROR_CANCELLED) => self.notice = Some("需要管理员权限才能安装，已取消。".into()),
+                        Err(code) => self.notice = Some(format!("无法启动安装程序（ShellExecute 失败，错误 {code}）。")),
                     }
                 }
                 _ => {}
@@ -724,9 +745,9 @@ impl Wizard {
                     self.notice = None;
                 }
                 ui.add_space(10.0);
-                ui.checkbox(&mut self.desktop, "创建桌面快捷方式");
+                ui.checkbox(&mut self.startmenu, "创建开始菜单快捷方式");
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new("开始菜单快捷方式将始终创建。").weak().size(12.5));
+                ui.checkbox(&mut self.desktop, "创建桌面快捷方式");
                 if let Some(n) = self.notice.clone() {
                     ui.add_space(10.0);
                     ui.colored_label(egui::Color32::from_rgb(196, 43, 28), n);
@@ -748,6 +769,7 @@ impl Wizard {
                 ui.label("安装到：");
                 ui.label(egui::RichText::new(self.dir.trim_end_matches('\\')).weak().size(13.0));
                 ui.add_space(6.0);
+                ui.label(format!("开始菜单快捷方式：{}", if self.startmenu { "已创建" } else { "未创建" }));
                 ui.label(format!("桌面快捷方式：{}", if self.desktop { "已创建" } else { "未创建" }));
                 ui.add_space(10.0);
                 ui.checkbox(&mut self.open_app, "运行 FasterSSH");
@@ -814,13 +836,14 @@ fn main() -> eframe::Result<()> {
             "--silent" | "/q" => {
                 let dir = next_flag(&argv, "--dir").unwrap_or_else(|| normalize_dir(Path::new(&default_install_dir())));
                 let desktop = argv.iter().any(|a| a == "--desktop");
-                return legacy_silent_install(&dir, desktop);
+                let startmenu = !argv.iter().any(|a| a == "--no-startmenu");
+                return legacy_silent_install(&dir, desktop, startmenu);
             }
             "--help" | "-h" => {
                 eprintln!(
                     "用法: FasterSSH-Setup.exe\n\
                      \x20 不带参数        打开安装向导\n\
-                     \x20 --silent [--dir <路径>] [--desktop]  不弹向导，直接提权安装\n\
+                     \x20 --silent [--dir <路径>] [--desktop] [--no-startmenu]  不弹向导，直接提权安装\n\
                      \x20 --extract-only <路径>               仅释放内嵌 MSI（验证用）"
                 );
                 return Ok(());
@@ -837,17 +860,14 @@ fn next_flag(argv: &[String], name: &str) -> Option<String> {
 }
 
 /// 旧脚本路径：保持 --silent --dir X 行为（msiexec 自己弹 UAC，无自绘进度）。
-fn legacy_silent_install(dir: &str, desktop: bool) -> eframe::Result<()> {
+fn legacy_silent_install(dir: &str, desktop: bool, startmenu: bool) -> eframe::Result<()> {
     let path = staged();
     if let Err(e) = write_msi(&path) {
         message(&format!("释放安装数据失败：{e}"), false);
         std::process::exit(1);
     }
     let mut args: Vec<String> = vec!["/i".into(), path.to_string_lossy().into_owned(), "/qn".into()];
-    args.push(format!("INSTALLFOLDER={dir}"));
-    if desktop {
-        args.push("ADDLOCAL=Main,DesktopLink".into());
-    }
+    args.extend(prop_entries(&build_props(dir, desktop, startmenu)));
     let code = match std::process::Command::new("msiexec.exe").args(&args).status() {
         Ok(s) => s.code().unwrap_or(1),
         Err(e) => {
@@ -943,19 +963,36 @@ mod tests {
     }
 
     #[test]
-    fn props_quote_folder_and_flag_desktop() {
-        let p = build_props("C:\\Program Files\\FasterSSH\\", true);
-        assert_eq!(p, "INSTALLFOLDER=\"C:\\Program Files\\FasterSSH\\\" ADDLOCAL=Main,DesktopLink");
-        let p = build_props("C:\\Program Files\\FasterSSH\\", false);
-        assert_eq!(p, "INSTALLFOLDER=\"C:\\Program Files\\FasterSSH\\\"");
+    fn props_quote_folder_and_flag_shortcuts() {
+        let p = build_props("C:\\Program Files\\FasterSSH\\", true, true);
+        assert_eq!(p, "INSTALLFOLDER=\"C:\\Program Files\\FasterSSH\\\" ADDLOCAL=Main,StartMenuLink,DesktopLink");
+        let p = build_props("C:\\Program Files\\FasterSSH\\", false, true);
+        assert_eq!(p, "INSTALLFOLDER=\"C:\\Program Files\\FasterSSH\\\" ADDLOCAL=Main,StartMenuLink");
+        let p = build_props("C:\\Program Files\\FasterSSH\\", false, false);
+        assert_eq!(p, "INSTALLFOLDER=\"C:\\Program Files\\FasterSSH\\\" ADDLOCAL=Main");
     }
 
     #[test]
     fn props_dir_roundtrip_with_spaces() {
-        let p = build_props("C:\\Program Files\\FasterSSH\\", true);
+        let p = build_props("C:\\Program Files\\FasterSSH\\", true, true);
         assert_eq!(props_dir(&p), "C:\\Program Files\\FasterSSH\\");
-        let bare = "INSTALLFOLDER=D:\\x\\ ADDLOCAL=Main,DesktopLink";
+        let bare = "INSTALLFOLDER=D:\\x\\ ADDLOCAL=Main,StartMenuLink,DesktopLink";
         assert_eq!(props_dir(bare), "D:\\x\\");
+    }
+
+    #[test]
+    fn addlocal_membership_parsed() {
+        let both = build_props("D:\\x\\", true, true);
+        assert!(props_has_feature(&both, "DesktopLink", false));
+        assert!(props_has_feature(&both, "StartMenuLink", true));
+        let no_sm = build_props("D:\\x\\", true, false);
+        assert!(props_has_feature(&no_sm, "DesktopLink", false));
+        assert!(!props_has_feature(&no_sm, "StartMenuLink", true), "ADDLOCAL 里没有 StartMenuLink 必须判为否");
+        let only_desktop = build_props("D:\\x\\", true, false);
+        assert!(!props_has_feature(&only_desktop, "StartMenuLink", true));
+        // 老式无 ADDLOCAL 的属性串按默认级别推断
+        assert!(props_has_feature("INSTALLFOLDER=D:\\x\\", "StartMenuLink", true));
+        assert!(!props_has_feature("INSTALLFOLDER=D:\\x\\", "DesktopLink", false));
     }
 
     #[test]
@@ -1007,6 +1044,13 @@ mod tests {
     }
 
     #[test]
+    fn shellexecutew_struct_matches_sdk_layout() {
+        // x64 sizeof(SHELLEXECUTEINFOW) = 112（shellapi.h）。字段错一个，
+        // ShellExecuteExW 就 FALSE+ERROR_ACCESS_DENIED，且不会弹 UAC。
+        assert_eq!(std::mem::size_of::<ShellExecuteInfoW>(), 112);
+    }
+
+    #[test]
     fn progress_handles_zero_total() {
         let w = Wizard::new_interactive();
         let (p, _) = w.progress();
@@ -1043,7 +1087,7 @@ mod tests {
 
     #[test]
     fn hex_roundtrips_every_nasty_char() {
-        let props = build_props("C:\\Program Files\\FasterSSH\\", true);
+        let props = build_props("C:\\Program Files\\FasterSSH\\", true, true);
         let enc = hex_encode(props.as_bytes());
         assert!(enc.chars().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(hex_decode(&enc).as_deref(), Some(props.as_str()));
@@ -1053,12 +1097,12 @@ mod tests {
 
     #[test]
     fn prop_entries_keep_quoted_space_and_strip_quotes() {
-        let props = build_props("C:\\Program Files\\FasterSSH\\", true);
+        let props = build_props("C:\\Program Files\\FasterSSH\\", true, true);
         assert_eq!(
             prop_entries(&props),
             vec![
                 "INSTALLFOLDER=C:\\Program Files\\FasterSSH\\".to_string(),
-                "ADDLOCAL=Main,DesktopLink".to_string()
+                "ADDLOCAL=Main,StartMenuLink,DesktopLink".to_string()
             ]
         );
         assert_eq!(prop_entries(""), Vec::<String>::new());
