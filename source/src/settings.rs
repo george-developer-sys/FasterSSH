@@ -596,11 +596,9 @@ impl GlassSshApp {
             ch |= chk(ui, "关掉最后一个标签时退出程序", &mut u.last_tab_closes_window);
             ch |= chk(ui, "Ctrl-Tab 到头绕回", &mut u.cycle_tabs);
             ch |= chk(ui, "全屏时也显示标签栏 (Tabby: tabsInFullscreen)", &mut u.tabs_in_fullscreen);
-            ch |= chk(ui, "启动时打开起始页 (Tabby: start-page)", &mut u.start_page);
             let mut recent = u.show_recent_profiles as f32;
-            ch |= sld(ui, skin, "起始页 / 选择器显示最近使用", &mut recent, 0.0..=20.0, |v| format!("{v:.0} 条"));
+            ch |= sld(ui, skin, "配置文件选择器显示最近使用", &mut recent, 0.0..=20.0, |v| format!("{v:.0} 条"));
             u.show_recent_profiles = recent.round() as usize;
-            ui.label(WidgetText::from("启动时直接连接的配置文件（留空 = 按上一条决定）").color(skin.pal.text_dim).size(prism::text::CAPTION));
             {
                 // 存 id 而不是显示名：用户改会话名之后自动连接不会悄悄失效。
                 let pool: Vec<(String, String)> = self

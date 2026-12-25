@@ -233,7 +233,7 @@ fn audit_dialogs_containment() {
 
 /// 标签“…”菜单与起始页按钮
 #[test]
-fn audit_menu_and_start_page() {
+fn audit_menu_and_tooltips() {
     for sc in scenarios() {
         let tag = sc.label();
         let screen = sc.screen();
@@ -250,14 +250,6 @@ fn audit_menu_and_start_page() {
         assert!(app.menu_item_rects.len() >= 10, "[{tag}] 菜单项太少：{}", app.menu_item_rects.len());
         for (k, r) in app.menu_item_rects.clone() {
             inside_x(r, mr, &format!("菜单项 {k}"), &tag, screen);
-        }
-        // 起始页
-        let (ctx, mut app) = sc.open();
-        app.open_start_page();
-        idle_size(&ctx, &mut app, sc.size, 3);
-        assert!(!app.start_buttons.is_empty(), "[{tag}] 起始页没有画按钮");
-        for (k, r) in app.start_buttons.clone() {
-            inside(r, screen, &format!("起始页按钮 {k}"), &tag);
         }
     }
 }

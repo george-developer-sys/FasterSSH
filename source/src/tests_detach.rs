@@ -88,17 +88,8 @@ fn dragging_a_tab_below_the_bar_detaches_it() {
 }
 
 #[test]
-fn start_page_and_split_panes_refuse_to_detach() {
-    let (ctx, mut app) = new_app();
-    app.cfg.settings.ui.start_page = true;
-    app.tabs.clear();
-    app.apply_startup_page();
-    idle(&ctx, &mut app, 2);
-    let sp = app.tabs.iter().position(|t| t.start_page).expect("应有起始页标签");
-    assert!(!app.detach_tab(sp), "起始页不该能被拖成窗口");
-    assert!(app.detached.is_empty());
-
-    // 分屏面板同理
+fn split_panes_refuse_to_detach() {
+    // 分屏面板不该被单独拖成新窗口
     let (ctx2, mut app2) = two_tabs();
     idle(&ctx2, &mut app2, 2);
     app2.split_pane(crate::split::Side::Right);

@@ -273,3 +273,39 @@ fn hotkey_capture_records_without_dispatching() {
     assert!(app.hotkey_capture.is_none(), "Esc 应退出录入");
     assert_eq!(bindings_of(&app.hotkeys, "app:reconnect"), before, "取消不该改绑定");
 }
+
+/// egui-winit 会把 Ctrl+C / Ctrl+V / Ctrl+X 转成 Event::Copy/Paste/Cut 并吞掉原始
+/// Key 事件，所以「复制 / 粘贴」这两条热键在录入模式下永远收不到按键。
+/// 录入模式必须把这几个事件补成对应组合键。
+#[test]
+fn capture_records_clipboard_synthesized_keys() {
+    for (id, ev, want) in [
+        ("app:copy", egui::Event::Copy, "Ctrl-C"),
+        ("app:paste", egui::Event::Paste("x".into()), "Ctrl-V"),
+        ("app:select-all", egui::Event::Cut, "Ctrl-X"),
+    ] {
+        let (ctx, mut app) = new_app();
+        app.overlay = Overlay::Settings;
+        app.settings_page = 7;
+        app.hotkey_capture = Some((id.to_string(), Some(0)));
+        idle(&ctx, &mut app, 2);
+        crate::tests_ui::step(&ctx, &mut app, vec![ev]);
+        idle(&ctx, &mut app, 2);
+        assert_eq!(bindings_of(&app.hotkeys, id)[0], want, "{id} 应录成 {want}");
+        assert!(app.hotkey_capture.is_none(), "录完应退出录入态");
+    }
+}
+
+/// 非录入模式下 Ctrl+C 仍要照常走复制/发 SIGINT，不能被这个补丁影响。
+#[test]
+fn clipboard_events_still_work_outside_capture() {
+    let (ctx, mut app) = new_app();
+    app.overlay = Overlay::Settings;
+    app.settings_page = 7;
+    idle(&ctx, &mut app, 2);
+    let before = bindings_of(&app.hotkeys, "app:copy");
+    crate::tests_ui::step(&ctx, &mut app, vec![egui::Event::Copy]);
+    idle(&ctx, &mut app, 2);
+    assert_eq!(bindings_of(&app.hotkeys, "app:copy"), before, "没在录入时 Ctrl+C 不该改绑定");
+    assert!(app.hotkey_capture.is_none());
+}

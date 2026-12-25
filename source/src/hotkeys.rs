@@ -25,7 +25,6 @@ pub const DEFAULTS: &[(&str, &str, &[&str])] = &[
     ("app:quick-connect", "快速连接（配置文件选择器）", &["Ctrl-Shift-E"]),
     ("app:command-selector", "命令选择器", &["Ctrl-Shift-P"]),
     ("app:fullscreen", "全屏", &["F11", "Alt-Enter"]),
-    ("app:open-start-page", "打开起始页", &[]),
     ("app:increase-font", "放大终端字体", &["Ctrl-=", "Ctrl-+"]),
     ("app:decrease-font", "缩小终端字体", &["Ctrl--"]),
     ("app:reset-font", "还原终端字体", &["Ctrl-0"]),

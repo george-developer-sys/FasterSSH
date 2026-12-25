@@ -722,3 +722,12 @@ fn default_port_applies_when_nothing_more_specific_is_set() {
     app.cfg.sessions[0] = s2;
     assert_eq!(app.effective_session(0).unwrap().port, 2200, "配置文件里的端口不能被默认值覆盖");
 }
+
+/// 老配置里残留的 `start_page`（起始页功能已删除）不能让解析失败。
+#[test]
+fn stale_start_page_key_still_parses() {
+    let text = "[settings.ui]\nstart_page = true\nsidebar_width = 300.0\n";
+    let cfg: AppConfig = toml::from_str(&format!("version = 5\n{text}")).expect("未知旧字段应被忽略");
+    assert_eq!(cfg.settings.ui.sidebar_width, 300.0);
+    assert!(!cfg.settings.ui.status_bar, "未写的字段走新默认值");
+}

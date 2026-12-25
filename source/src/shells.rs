@@ -204,6 +204,33 @@ fn git_bash_path(live_path: &str) -> Option<PathBuf> {
     None
 }
 
+/// 本机 shell 登录后要自动送进去的输入。
+///
+/// 不能复用 `config::startup_input`：那里是 POSIX 写法 `cd -- '<path>'`，
+/// cmd.exe 会把 `--` 当成路径，PowerShell 也不认这个分隔符。
+/// 每个 shell 用它自己的语法。
+pub fn startup_input(kind: ShellKind, cwd: &str, command: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let dir = cwd.trim();
+    if !dir.is_empty() {
+        let line = match kind {
+            ShellKind::Cmd => format!("cd /d \"{}\"", dir.replace('"', "")),
+            ShellKind::Pwsh | ShellKind::WindowsPowerShell => {
+                format!("Set-Location -LiteralPath '{}'", dir.replace("'", "''"))
+            }
+            ShellKind::GitBash => format!("cd -- '{}'", dir.replace("'", "'\\''")),
+        };
+        out.extend_from_slice(line.as_bytes());
+        out.push(b'\r');
+    }
+    let cmd = command.trim();
+    if !cmd.is_empty() {
+        out.extend_from_slice(cmd.as_bytes());
+        out.push(b'\r');
+    }
+    out
+}
+
 /// 让 shell 输出 UTF-8。中文 Windows 上默认是 GBK 代码页，
 /// 不处理的话 `dir` / `Get-ChildItem` 的中文直接变问号。
 pub fn bootstrap(kind: ShellKind) -> Vec<String> {

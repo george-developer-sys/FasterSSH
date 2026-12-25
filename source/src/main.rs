@@ -53,8 +53,6 @@ mod tests_split_ui;
 #[cfg(test)]
 mod tests_ssh;
 #[cfg(test)]
-mod tests_startpage;
-#[cfg(test)]
 mod tests_term;
 #[cfg(test)]
 mod tests_theme;

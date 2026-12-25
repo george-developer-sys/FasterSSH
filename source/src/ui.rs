@@ -23,6 +23,17 @@ fn fullscreen_hint_active(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
 }
 
+/// 被 egui-winit 吞掉的那几个剪贴板命令，原本按下的修饰键组合。
+/// `hotkeys::keystroke` 读的是 `ctrl` 而不是 `command`，所以必须按平台显式置位；
+/// 用 `Modifiers::COMMAND` 在 Windows 上会录成裸 "C"。
+fn clipboard_mods() -> egui::Modifiers {
+    if cfg!(target_os = "macos") {
+        egui::Modifiers { command: true, ..egui::Modifiers::NONE }
+    } else {
+        egui::Modifiers { ctrl: true, ..egui::Modifiers::NONE }
+    }
+}
+
 fn clear_frame() -> Frame {
     Frame::new().fill(Color32::TRANSPARENT).stroke(Stroke::NONE).corner_radius(CornerRadius::ZERO).inner_margin(Margin::ZERO)
 }
@@ -367,7 +378,18 @@ impl GlassSshApp {
         let modal = self.modal_up();
         let capturing = self.hotkey_capture.is_some();
         for ev in events {
-            let egui::Event::Key { key, pressed: true, modifiers, .. } = ev else { continue };
+            // egui-winit 在真实键盘流里会把 Ctrl+C / Ctrl+X / Ctrl+V（Windows 上还含
+            // Ctrl+Insert、Shift+Insert、Shift+Delete）转成 Event::Copy/Cut/Paste
+            // 然后提前 return，原始 Key 事件根本不会被推送。所以只有「复制 / 粘贴」
+            // 两条热键在录入模式下永远收不到按键，其他动作都正常。
+            // 不能整体关掉 clipboard_shortcuts：TextEdit 的复制粘贴依赖这几个事件。
+            let (key, modifiers) = match &ev {
+                egui::Event::Key { key, pressed: true, modifiers, .. } => (*key, *modifiers),
+                egui::Event::Copy if capturing => (egui::Key::C, clipboard_mods()),
+                egui::Event::Cut if capturing => (egui::Key::X, clipboard_mods()),
+                egui::Event::Paste(_) if capturing => (egui::Key::V, clipboard_mods()),
+                _ => continue,
+            };
             log::debug!("[按键] {key:?} {modifiers:?}");
             if capturing {
                 // 录入模式：这一帧的按键只归录入框，别的窗口一律不响应。
@@ -450,10 +472,6 @@ impl GlassSshApp {
             AppCmd::SaveLayout => {
                 self.layout_naming = true;
                 self.layout_draft = String::new();
-            }
-            AppCmd::StartPage => {
-                self.open_start_page();
-                self.pending_invalidate = true;
             }
             AppCmd::CommandPalette => {
                 self.palette_open = true;
@@ -707,7 +725,7 @@ impl GlassSshApp {
                     // 拖出标签栏 → 独立窗口（tabDrag.service + hostWindow.openNewWindow）
                     // 阈值不能只有 6px：重排时手一抖就被判成拖出，弹出一个新窗口。
                     if !self.detach_tab(from) {
-                        self.toast("起始页与分屏面板不能单独拖出成窗");
+                        self.toast("分屏面板不能单独拖出成窗");
                     }
                 }
             }
@@ -1061,7 +1079,6 @@ impl GlassSshApp {
             });
         });
         if let Some(kind) = open_local {
-            self.drop_start_page();
             self.open_local(kind);
         }
         if let Some(id) = fold_toggle {
@@ -1215,12 +1232,6 @@ impl GlassSshApp {
         }
         let inner = rect.shrink(8.0);
         let active = self.active.min(self.tabs.len() - 1);
-        if self.tabs[active].start_page {
-            // Tabby 的 start-page：logo + 命令 + 最近配置，代替终端区域
-            self.pane_rects.clear();
-            self.start_page_panel(ui, inner, skin);
-            return;
-        }
         let gap = crate::split::SPANNER;
         // Tabby 的 SplitTabComponent：一个标签内可以铺多个面板
         let panes: Vec<(usize, Rect)> = match self.pane_host_index(active) {
@@ -1856,187 +1867,6 @@ impl GlassSshApp {
         }
     }
 
-    /// 起始页（Tabby 的 startPage.component：logo + 命令按钮 + 最近配置）。
-    fn start_page_panel(&mut self, ui: &mut Ui, inner: Rect, skin: &Skin) {
-        let pal = skin.pal.clone();
-        let icons = skin.icons;
-        let mut act = StartAct::None;
-        let limit = self.cfg.settings.ui.show_recent_profiles.max(0) as usize;
-        let mut ranked: Vec<(u64, usize, String, String)> = self
-            .cfg
-            .sessions
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| !s.is_template && !s.host.is_empty())
-            .map(|(i, s)| (s.last_used, i, s.name.clone(), format!("{}:{}", s.user, s.port)))
-            .collect();
-        ranked.sort_by_key(|(t, i, _, _)| (std::cmp::Reverse(*t), *i));
-        let recents: Vec<(usize, String, String)> = ranked
-            .iter()
-            .filter(|(t, _, _, _)| *t > 0)
-            .take(limit)
-            .map(|(_, i, n, sub)| (*i, n.clone(), sub.clone()))
-            .collect();
-        let all: Vec<(usize, String, String)> = ranked
-            .into_iter()
-            .map(|(_, i, n, sub)| (i, n, sub))
-            .collect();
-        let mut buttons: Vec<(String, egui::Rect)> = Vec::new();
-        in_rect(ui, "ui20:start", inner, |ui| {
-            ui.add_space(20.0);
-            // 起始页头部：iOS 设置页那种“徽牌 + 大标题”的组合
-            let plate = pal.scheme.plate_connection;
-            let side = 46.0f32;
-            let (badge, _) = ui.allocate_at_least(Vec2::new(side + 14.0, side), Sense::hover());
-            {
-                let p = ui.painter();
-                let box_rect = Rect::from_min_size(Pos2::new(badge.left(), badge.center().y - side / 2.0), Vec2::splat(side));
-                p.rect_filled(box_rect, CornerRadius::same((side * 0.26) as u8), plate.fill);
-                p.rect_stroke(
-                    box_rect,
-                    CornerRadius::same((side * 0.26) as u8),
-                    Stroke::new(prism::m::HAIRLINE, with_alpha(egui::Color32::WHITE, if pal.dark { 0.18 } else { 0.45 })),
-                    StrokeKind::Inside,
-                );
-                let g = p.layout_no_wrap(icons.terminal(), egui::FontId::proportional(side * 0.52), plate.ink);
-                p.galley(Pos2::new(box_rect.center().x - g.size().x / 2.0, box_rect.center().y - g.size().y / 2.0), g, plate.ink);
-            }
-            ui.horizontal(|ui| {
-                ui.label(WidgetText::from("FasterSSH").size(prism::text::TITLE1).color(pal.text_strong));
-                ui.label(
-                    WidgetText::from(format!("版本 {} · 纯 Rust 的 SSH 客户端", env!("CARGO_PKG_VERSION")))
-                        .size(prism::text::FOOTNOTE)
-                        .color(pal.text_faint),
-                );
-            });
-            ui.add_space(prism::m::INFO_SECTION_SPACING);
-            ui.label(WidgetText::from("快速连接").size(prism::text::SUBHEADLINE).color(pal.text_dim));
-            ui.horizontal(|ui| {
-                let qh = chrome::field_h(skin.ui_px(ui));
-                let f = ui.add(
-                    egui::TextEdit::singleline(&mut self.start_quick)
-                        .desired_width((inner.width() - 150.0).max(180.0))
-                        .min_size(Vec2::new((inner.width() - 150.0).max(180.0), qh - 18.0))
-                        .align(egui::Align2::LEFT_CENTER)
-                        .frame(chrome::pill_frame(skin))
-                        .hint_text("ssh user@host -p 2222"),
-                );
-                f.request_focus();
-                let enter = ui.input(|x| x.key_pressed(egui::Key::Enter)) && f.has_focus();
-                if chrome::button(ui, "连接", &UiButton::new().accent().icon(icons.connect()), skin).clicked() || enter {
-                    act = StartAct::Quick;
-                }
-            });
-            ui.add_space(14.0);
-            ui.label(WidgetText::from("命令").size(prism::text::SUBHEADLINE).color(pal.text_dim));
-            ui.horizontal_wrapped(|ui| {
-                let __b = chrome::button(ui, "新建本地终端", &UiButton::new().ghost().icon(icons.terminal()), skin);
-                buttons.push(("本机终端".to_string(), __b.rect));
-                if __b.clicked() {
-                    act = StartAct::Local;
-                }
-                let __b = chrome::button(ui, "打开配置文件", &UiButton::new().ghost().icon(icons.search()), skin);
-                buttons.push(("配置文件选择器".to_string(), __b.rect));
-                if __b.clicked() {
-                    act = StartAct::Selector;
-                }
-                let __b = chrome::button(ui, "命令选择器", &UiButton::new().ghost().icon(icons.more()), skin);
-                buttons.push(("命令选择器".to_string(), __b.rect));
-                if __b.clicked() {
-                    act = StartAct::Palette;
-                }
-                let __b = chrome::button(ui, "设置", &UiButton::new().ghost().icon(icons.settings()), skin);
-                buttons.push(("设置".to_string(), __b.rect));
-                if __b.clicked() {
-                    act = StartAct::Settings;
-                }
-                let __b = chrome::button(ui, "关闭起始页", &UiButton::new().ghost().icon(icons.close()), skin);
-                buttons.push(("关闭起始页".to_string(), __b.rect));
-                if __b.clicked() {
-                    act = StartAct::Close;
-                }
-            });
-            if !recents.is_empty() {
-                ui.add_space(14.0);
-                ui.label(WidgetText::from("最近使用").size(prism::text::SUBHEADLINE).color(pal.text_dim));
-                for (i, name, sub) in &recents {
-                    let resp = chrome::nav_item(
-                        ui,
-                        Id::unique(("start-recent", i)),
-                        &icons.connect(),
-                        name,
-                        Some(sub),
-                        false,
-                        None,
-                        None,
-                        0.0,
-                        skin,
-                    );
-                    if resp.clicked() {
-                        act = StartAct::Open(*i);
-                    }
-                }
-            }
-            let extra: Vec<(usize, String, String)> = all
-                .iter()
-                .filter(|(i, _, _)| !recents.iter().any(|(r, _, _)| r == i))
-                .cloned()
-                .collect();
-            if !extra.is_empty() {
-                ui.add_space(14.0);
-                ui.label(WidgetText::from("全部配置文件").size(prism::text::SUBHEADLINE).color(pal.text_dim));
-                for (i, name, sub) in &extra {
-                    let resp = chrome::nav_item(
-                        ui,
-                        Id::unique(("start-all", i)),
-                        &icons.terminal(),
-                        name,
-                        Some(sub),
-                        false,
-                        None,
-                        None,
-                        0.0,
-                        skin,
-                    );
-                    if resp.clicked() {
-                        act = StartAct::Open(*i);
-                    }
-                }
-            }
-        });
-        self.start_buttons = buttons;
-        match act {
-            StartAct::None => {}
-            StartAct::Local => {
-                let a = self.active;
-                self.tabs.remove(a);
-                self.open_default_local();
-            }
-            StartAct::Close => {
-                let ctx = ui.ctx().clone();
-                self.close_start_page(&ctx);
-            }
-            StartAct::Selector => self.open_selector(),
-            StartAct::Palette => self.dispatch_cmd(ui.ctx(), crate::app::AppCmd::CommandPalette),
-            StartAct::Settings => self.overlay = Overlay::Settings,
-            StartAct::Quick => {
-                let q = self.start_quick.trim().to_string();
-                if q.is_empty() {
-                    return;
-                }
-                if self.open_quick(&q) {
-                    self.drop_start_page();
-                    self.start_quick.clear();
-                } else {
-                    self.toast("无法解析这个连接目标");
-                }
-            }
-            StartAct::Open(i) => {
-                self.open_session(i);
-                self.drop_start_page();
-            }
-        }
-    }
 
 
     /// 模态遮罩：既压暗背景，也把落在面板外的点击吃掉。
@@ -3495,17 +3325,4 @@ impl FontSel {
     fn mono(ui: &Ui) -> egui::FontId {
         ui.style().text_styles.get(&TextStyle::Monospace).cloned().unwrap_or_else(|| Self::body(ui))
     }
-}
-
-/// 起始页上可点的动作。
-#[derive(Clone, Copy, PartialEq)]
-enum StartAct {
-    None,
-    Local,
-    Selector,
-    Palette,
-    Settings,
-    Close,
-    Quick,
-    Open(usize),
 }

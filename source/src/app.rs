@@ -56,8 +56,6 @@ pub struct Tab {
     pub split: Option<SplitGroup>,
     /// 属于哪个分屏组（宿主标签 id）；Some 表示这是一个面板，标签栏里隐藏。
     pub in_group: Option<usize>,
-    /// 这是一个起始页标签（Tabby 的 start-page，不是终端）。
-    pub start_page: bool,
     /// 用户已经点掉「已断开」提示卡片，不再重复弹出。
     pub notice_ack: bool,
 }
@@ -213,8 +211,6 @@ pub enum AppCmd {
     ToggleFullscreen,
     /// 命令选择器（Tabby 的 command-selector）。
     CommandPalette,
-    /// 打开起始页（Tabby 的 start-page）。
-    StartPage,
     /// 关闭当前面板（Tabby 的 close-pane）。
     ClosePane,
     /// 保存当前分屏布局（Tabby 的 app:save-layout）。
@@ -251,7 +247,6 @@ impl AppCmd {
             "app:reconnect" => AppCmd::Reconnect,
             "app:quick-connect" => AppCmd::QuickConnect,
             "app:command-selector" => AppCmd::CommandPalette,
-            "app:open-start-page" => AppCmd::StartPage,
             "app:fullscreen" => AppCmd::ToggleFullscreen,
             "app:increase-font" => AppCmd::FontBigger,
             "app:decrease-font" => AppCmd::FontSmaller,
@@ -550,8 +545,6 @@ pub struct GlassSshApp {
     /// 已拖出去独立成窗的标签 id（Tabby：标签离开原窗口的标签栏）。
     pub detached: Vec<usize>,
     pub detach_shares: Vec<(usize, std::sync::Arc<DetachShare>)>,
-    /// 起始页里的快速连接输入。
-    pub start_quick: String,
     /// 标签条与其左上角汉堡按钮的矩形（居中回归用）。
     pub tab_bar_rect: Option<egui::Rect>,
     /// 测试/审计缝：各主面板当帧的实际矩形
@@ -586,8 +579,6 @@ pub struct GlassSshApp {
     pub search_rect: Option<egui::Rect>,
     /// 测试/审计缝：侧栏底部每一行的顶边（判断有没有排成两行/溢出）
     pub foot_row_tops: Vec<(String, f32)>,
-    /// 起始页上各命令按钮的位置（测试按它点，不猜像素）。
-    pub start_buttons: Vec<(String, egui::Rect)>,
     /// 探测到的本机 shell 缓存（探测要读注册表 + 翻目录，不能每帧来一遍）。
     pub local_shells: Vec<crate::shells::LocalShell>,
     /// 侧栏「本机终端」各行的命中矩形（与 start_buttons 同一套路，供点击与测试定位）。
@@ -705,7 +696,6 @@ impl GlassSshApp {
             tab_rects: Vec::new(),
             detached: Vec::new(),
             detach_shares: Vec::new(),
-            start_quick: String::new(),
             tab_bar_rect: None,
             sidebar_rect: None,
             status_rect: None,
@@ -725,7 +715,6 @@ impl GlassSshApp {
             foot_rects: Vec::new(),
             search_rect: None,
             foot_row_tops: Vec::new(),
-            start_buttons: Vec::new(),
             local_shells: crate::shells::detect(),
             local_row_rects: Vec::new(),
             quick: String::new(),
@@ -828,7 +817,7 @@ impl GlassSshApp {
 
     // ---------------------------------------------------------- 标签页
 
-    /// 启动页设置生效：起始页 / 直接连某个目标 / 本机终端（Tabby 的 start-page）。
+    /// 启动时开什么：指定了启动配置文件就连它，否则开默认本机终端。
     pub fn apply_startup_page(&mut self) {
         // Tabby 的 profile 自动连接：指定了启动配置文件就先连它。
         // 找不到了（会话被删）就退回默认行为，不能因为一条陈旧配置卡在空白窗口。
@@ -840,41 +829,7 @@ impl GlassSshApp {
             }
             log::warn!("[启动] startup_session={want} 对应的配置文件已不存在，回退默认启动行为");
         }
-        if self.cfg.settings.ui.start_page {
-            self.open_start_page();
-            return;
-        }
         self.open_default_local();
-    }
-
-    /// 起始页标签（Tabby 的 StartPageComponent：logo + 命令按钮 + 快速连接）。
-    pub fn open_start_page(&mut self) {
-        let term = Term::new(100, 30, &self.cfg.settings.terminal);
-        let id = self.next_tab_id;
-        self.next_tab_id += 1;
-        self.tabs.push(Tab {
-            id,
-            session: Session { name: "起始页".into(), host: String::new(), ..Default::default() },
-            preview: true,
-            term,
-            custom_title: None,
-            pinned: false,
-            split: None,
-            in_group: None,
-            start_page: true,
-            notice_ack: false,
-        });
-        self.active = self.tabs.len() - 1;
-    }
-
-    /// 起始页被真正的会话顶掉时关掉它（Tabby 的 start-page 只在没有其它标签时占位）。
-    pub fn drop_start_page(&mut self) {
-        if let Some(i) = self.tabs.iter().position(|t| t.start_page) {
-            self.tabs.remove(i);
-            if !self.tabs.is_empty() {
-                self.active = self.active.min(self.tabs.len() - 1);
-            }
-        }
     }
 
     /// 当前是否有浮层盖在主界面之上（设置、表单、确认框、菜单、调色板）。
@@ -890,23 +845,6 @@ impl GlassSshApp {
             || self.close_confirm.is_some()
             || self.layout_naming
             || self.palette_open
-    }
-
-    pub fn is_start_page(&self, idx: usize) -> bool {
-        self.tabs.get(idx).map(|t| t.start_page).unwrap_or(false)
-    }
-
-    /// 关闭起始页标签，没有其它标签时补一个本机终端（避免空窗口）。
-    pub fn close_start_page(&mut self, ctx: &Context) {
-        let a = self.active;
-        if self.is_start_page(a) {
-            self.tabs.remove(a);
-            self.active = self.active.min(self.tabs.len().saturating_sub(1));
-            if self.tabs.is_empty() {
-                self.open_default_local();
-            }
-            let _ = ctx;
-        }
     }
 
     /// 设置里指定的默认本机 shell；没配或那个没装就自动挑一个。
@@ -967,7 +905,6 @@ impl GlassSshApp {
             pinned: false,
             split: None,
             in_group: None,
-            start_page: false,
             notice_ack: false,
         });
         self.active = self.tabs.len() - 1;
@@ -999,7 +936,6 @@ impl GlassSshApp {
             pinned: false,
             split: None,
             in_group: None,
-            start_page: false,
             notice_ack: false,
         });
         let idx = self.tabs.len() - 1;
@@ -1037,7 +973,6 @@ impl GlassSshApp {
             pinned: false,
             split: None,
             in_group: None,
-            start_page: false,
             notice_ack: false,
         });
         let idx = self.tabs.len() - 1;
@@ -1077,8 +1012,15 @@ impl GlassSshApp {
             Ok((control, rx)) => {
                 t.term.reset();
                 t.term.attach(control, rx);
-                t.term.login_scripts = Vec::new();
-                t.term.scripts_fired = Vec::new();
+                // 登录脚本与 SSH 走同一套输出匹配逻辑，本机终端一样能用
+                t.term.login_scripts = session.login_scripts.clone();
+                t.term.scripts_fired = vec![false; session.login_scripts.len()];
+                // 「登录后自动执行命令」与起始目录：之前只在 build_params 里处理，
+                // 本机终端完全读不到，填了等于没填。
+                let boot = crate::shells::startup_input(kind, &session.cwd, &session.startup_command);
+                if !boot.is_empty() {
+                    t.term.send(&boot);
+                }
                 // cmd.exe 不认 Ctrl+L（那是 readline/PSReadLine 的绑定），
                 // 右键菜单的「清屏」对它必须发 cls + 回车；其余 shell 用 Ctrl+L。
                 t.term.clear_sequence =
@@ -1121,7 +1063,6 @@ impl GlassSshApp {
             pinned: false,
             split: None,
             in_group: None,
-            start_page: false,
             notice_ack: false,
         });
         let idx = self.tabs.len() - 1;
@@ -1261,7 +1202,7 @@ impl GlassSshApp {
     /// 把标签拖到独立窗口；起始页与分屏面板不参与。
     pub fn detach_tab(&mut self, idx: usize) -> bool {
         let Some(t) = self.tabs.get(idx) else { return false };
-        if t.start_page || t.in_group.is_some() || self.is_detached(t.id) {
+        if t.in_group.is_some() || self.is_detached(t.id) {
             return false;
         }
         let id = t.id;
@@ -1368,7 +1309,6 @@ impl GlassSshApp {
             pinned: false,
             split: None,
             in_group: Some(host_id),
-            start_page: false,
             notice_ack: false,
         });
         let new_idx = self.tabs.len() - 1;
@@ -1648,8 +1588,8 @@ impl GlassSshApp {
             }
             TabAct::Duplicate => {
                 let s = self.tabs[i].session.clone();
-                if self.tabs[i].start_page {
-                    self.open_start_page();
+                if false {
+                    self.open_default_local();
                 } else if s.host.is_empty() {
                     self.open_local_for(&s);
                 } else if let Some(idx) = self.cfg.sessions.iter().position(|x| x.id == s.id) {

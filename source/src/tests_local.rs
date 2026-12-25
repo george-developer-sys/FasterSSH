@@ -340,3 +340,71 @@ fn cmd_clear_actually_clears_the_screen() {
     }
     assert!(gone, "cmd 清屏后标记仍在画面里");
 }
+
+/// 本机 shell 的「起始目录 + 启动命令」必须用各自语法，
+/// 不能套用 SSH 那份 POSIX 的 `cd -- '<path>'`。
+#[test]
+fn local_startup_input_uses_each_shell_syntax() {
+    use crate::shells::startup_input as si;
+    let cmd = String::from("C:\\Program Files\\Tool");
+    let c = si(ShellKind::Cmd, &cmd, "dir");
+    let t = String::from_utf8(c).unwrap();
+    assert!(t.starts_with("cd /d \"C:\\Program Files\\Tool\"\r"), "cmd 用 cd /d，实际 {t:?}");
+    assert!(t.ends_with("dir\r"), "启动命令要跟着发送");
+
+    let ps = String::from_utf8(si(ShellKind::Pwsh, r"C:\Users\lindu", "ls")).unwrap();
+    assert!(ps.starts_with("Set-Location -LiteralPath 'C:\\Users\\lindu'\r"), "PowerShell 用 Set-Location，实际 {ps:?}");
+    assert!(!ps.contains("cd -- "), "PowerShell 不能套用 POSIX 写法");
+
+    let gb = String::from_utf8(si(ShellKind::GitBash, "/c/Users/lindu", "ls -la")).unwrap();
+    assert!(gb.starts_with("cd -- '/c/Users/lindu'\r"), "Git Bash 用 POSIX cd，实际 {gb:?}");
+
+    // 单引号路径不能把命令截断
+    let q = String::from_utf8(si(ShellKind::Pwsh, r"C:\it's here", "")).unwrap();
+    assert!(q.contains("'' it''s here''") || q.contains("'C:\\it''s here'"), "单引号要转义：{q:?}");
+
+    // 两项都空时不该发任何东西
+    assert!(si(ShellKind::Cmd, "", "").is_empty(), "空设置不该发字节");
+}
+
+/// 配置文件里填的启动命令必须真的送进本机 shell。
+#[test]
+fn local_tab_sends_the_startup_command() {
+    let (ctx, mut app) = crate::tests_ui::new_app();
+    let found = crate::shells::detect();
+    let Some(cmd) = found.iter().find(|s| s.kind == ShellKind::Cmd) else {
+        eprintln!("SKIP 没有 cmd.exe");
+        return;
+    };
+    let mut sess = crate::config::Session {
+        name: "启动命令测试".into(),
+        host: String::new(),
+        local_shell: "cmd".into(),
+        startup_command: "echo ZZ-STARTUP-CMD".into(),
+        ..Default::default()
+    };
+    sess.cwd = String::new();
+    app.open_local_for(&sess);
+    let tab = app.active;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
+    let mut seen = false;
+    while std::time::Instant::now() < deadline {
+        crate::tests_ui::step(&ctx, &mut app, vec![]);
+        let t: String = app.tabs[tab]
+            .term
+            .vt
+            .grid
+            .text_lines(300)
+            .into_iter()
+            .map(|(_, x)| x)
+            .collect::<Vec<_>>()
+            .join("\n");
+        if t.contains("ZZ-STARTUP-CMD") {
+            seen = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = cmd;
+    assert!(seen, "本机终端没有执行配置文件里的启动命令");
+}

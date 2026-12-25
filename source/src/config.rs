@@ -437,8 +437,6 @@ pub struct UiSettings {
     pub show_tab_options: bool,
     /// 全屏时是否仍显示标签栏（Tabby 的 appearance.tabsInFullscreen，默认 false）。
     pub tabs_in_fullscreen: bool,
-    /// 启动时打开起始页（Tabby 的 start-page：logo + 命令按钮 + 最近配置）。
-    pub start_page: bool,
     /// 新建标签时直接连接的会话 id，空 = 打开会话列表。
     pub startup_session: String,
     /// 标签均分整条标签栏（Tabby: flexTabs）。
@@ -464,7 +462,6 @@ impl Default for UiSettings {
             show_tab_close: true,
             show_tab_options: true,
             tabs_in_fullscreen: false,
-            start_page: false,
             startup_session: String::new(),
             flex_tabs: false,
             last_tab_closes_window: false,
