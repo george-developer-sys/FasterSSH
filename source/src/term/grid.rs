@@ -841,6 +841,21 @@ impl Grid {
         self.line_at(abs).map(|l| l.wrapped).unwrap_or(false)
     }
 
+    /// 给定显示行，返回它所属逻辑行的首末显示行（沿折行标记向两侧扩展）。
+    /// 语义：`wrapped=true` 标在溢出那一行，即 is_wrapped(y) = 「y 折到 y+1」。
+    /// 三击选行、跨折行复制都靠它把「一整行屏幕输出」还原成「一整条逻辑行」。
+    pub fn logical_range(&self, y: i32) -> (i32, i32) {
+        let mut top = y;
+        while self.is_wrapped(top - 1) {
+            top -= 1;
+        }
+        let mut bot = y;
+        while self.is_wrapped(bot) {
+            bot += 1;
+        }
+        (top, bot)
+    }
+
     pub fn selected_text(&self) -> String {
         let Some(sel) = self.selection else { return String::new() };
         let ((x0, y0), (x1, y1)) = sel.ordered();
@@ -848,18 +863,23 @@ impl Grid {
         for y in y0..=y1 {
             let Some(line) = self.line_at(y) else { continue };
             let start = if y == y0 { x0 as usize } else { 0 };
+            // 中间行整行取；首行从 x0、末行到 x1。之前所有行都按 x1 截断，
+            // 跨折行拖选会把中间行尾部啃掉（复制长命令丢字）。
+            let stop = if y == y1 { x1 as usize } else { usize::MAX };
             let mut row = String::new();
             let mut x = 0usize;
             for cell in &line.cells {
                 if cell.width == 0 {
                     continue;
                 }
-                if x >= start && x < x1 as usize {
+                if x >= start && x < stop {
                     row.push(if cell.ch == '\u{0}' { ' ' } else { cell.ch });
                 }
                 x += cell.width as usize;
             }
-            if y > y0 && !self.is_wrapped(y) {
+            // y 是 y-1 的折行延续（is_wrapped(y-1)）则拼接，否则换行。
+            // 之前判的是 is_wrapped(y)——off-by-one，折行组的最后一行前会多插换行。
+            if y > y0 && !self.is_wrapped(y - 1) {
                 out.push('\n');
             }
             out.push_str(row.trim_end());

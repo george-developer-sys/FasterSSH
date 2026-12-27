@@ -239,6 +239,37 @@ fn selection_text_and_word_range() {
     assert_eq!(&v.grid.row_text(0)[a2 as usize..b2 as usize], "etc");
 }
 
+/// 软换行的行必须整条选中、整条复制：三击落在折行的任何一段，
+/// 选区都要覆盖整条逻辑行；复制文本在折行处不得截断或插换行。
+#[test]
+fn wrapped_line_select_and_copy() {
+    use crate::term::grid::{SelectKind, Selection};
+    let mut v = vt(10, 3);
+    // 26 字符 → 第 0 行 10 个（wrapped）、第 1 行 10 个（wrapped）、第 2 行 6 个
+    v.feed(b"abcdefghijklmnopqrstuvwxyz");
+    assert!(v.grid.is_wrapped(0), "第 0 行应被标记为折行");
+    assert!(v.grid.is_wrapped(1), "第 1 行应被标记为折行");
+    assert!(!v.grid.is_wrapped(2), "第 2 行是逻辑行末尾，不应标记折行");
+    // 三击落在中间段：logical_range 必须向两侧扩展出整条逻辑行
+    let (ys, ye) = v.grid.logical_range(1);
+    assert_eq!((ys, ye), (0, 2), "三击必须覆盖整条折行的逻辑行");
+    // 按三击构造选区后复制：必须拿回完整 26 字符
+    v.grid.select(Some(Selection { anchor: (0, ys), focus: (v.grid.line_end(ye), ye), kind: SelectKind::Line }));
+    assert_eq!(v.grid.selected_text(), "abcdefghijklmnopqrstuvwxyz");
+}
+
+/// 跨折行拖选时，中间行必须整行输出——之前用末行的 x1 截断每一行，
+/// 复制长命令会把中段啃掉。
+#[test]
+fn selection_across_wrapped_rows_keeps_full_middle_rows() {
+    use crate::term::grid::{SelectKind, Selection};
+    let mut v = vt(10, 3);
+    v.feed(b"aaaaaaaaaabbbbbbbbbbcccccccccc");
+    v.grid.select(Some(Selection { anchor: (3, 0), focus: (5, 2), kind: SelectKind::Char }));
+    // 行0 取 3..10，行1 整行，行2 取 0..5；三行同属一条折行逻辑行 → 无换行拼接
+    assert_eq!(v.grid.selected_text(), "aaaaaaabbbbbbbbbbccccc");
+}
+
 #[test]
 fn dec_special_graphics_mapping() {
     let mut v = vt(10, 2);

@@ -329,12 +329,23 @@ pub fn show(
             } else {
                 SelectKind::Char
             };
-            let (a, b) = match kind {
-                SelectKind::Char => (cell_idx.0 as u32, cell_idx.0 as u32 + 1),
-                SelectKind::Word => grid.word_range(cell_idx.0 as u32, abs, &break_chars),
-                SelectKind::Line => (0, grid.line_end(abs)),
+            let sel = match kind {
+                SelectKind::Char => {
+                    let (a, b) = (cell_idx.0 as u32, cell_idx.0 as u32 + 1);
+                    Selection { anchor: (a, abs), focus: (b, abs), kind }
+                }
+                SelectKind::Word => {
+                    let (a, b) = grid.word_range(cell_idx.0 as u32, abs, &break_chars);
+                    Selection { anchor: (a, abs), focus: (b, abs), kind }
+                }
+                // 三击选「整行」= 整条逻辑行：落在折行的任何一段都要向两侧扩展，
+                // 否则复制长输出会在换行处被啃掉半截。
+                SelectKind::Line => {
+                    let (ys, ye) = grid.logical_range(abs);
+                    Selection { anchor: (0, ys), focus: (grid.line_end(ye), ye), kind }
+                }
             };
-            grid.select(Some(Selection { anchor: (a, abs), focus: (b, abs), kind }));
+            grid.select(Some(sel));
         } else if resp.clicked() {
             grid.select(None);
         } else if resp.dragged() {
@@ -347,7 +358,11 @@ pub fn show(
                         let (a, b) = grid.word_range(col, abs, &break_chars);
                         (if sel.anchor.0 <= a { b } else { a }, abs)
                     }
-                    SelectKind::Line => (grid.line_end(abs), abs),
+                    // 拖过折行时焦点吸附到逻辑行边界
+                    SelectKind::Line => {
+                        let (_, ye) = grid.logical_range(abs);
+                        (grid.line_end(ye), ye)
+                    }
                 };
                 grid.select(Some(Selection { anchor: sel.anchor, focus, kind: sel.kind }));
             }
