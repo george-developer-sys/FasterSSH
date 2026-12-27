@@ -31,16 +31,10 @@ struct TestServer {
     bridge: Arc<Mutex<std::collections::HashMap<ChannelId, std::net::TcpStream>>>,
     /// -R：远端监听端口 → 待接受的连接（russh 服务器只在 handler 回调里能拿到 session）
     listeners: Arc<Mutex<Vec<(String, u32, std::net::TcpListener)>>>,
-    /// 客户端发来的 x11 请求（协议, 屏幕号）
-    x11_requests: Arc<Mutex<Vec<(String, u32)>>>,
-    /// 客户端发来的 agent 转发请求次数
-    agent_requests: Arc<Mutex<usize>>,
     /// 认证成功次数 = 真实建立了几条 SSH 连接
     auths: Arc<Mutex<usize>>,
     /// 客户端开了几条会话通道
     channels: Arc<Mutex<usize>>,
-    /// 服务器主动开的 x11/agent 通道 → 等客户端先发数据时回推的载荷
-    push_back: Arc<Mutex<std::collections::HashMap<ChannelId, Vec<u8>>>>,
 }
 
 impl server::Server for TestServer {
@@ -153,40 +147,6 @@ impl server::Handler for TestServer {
         Ok(())
     }
 
-    /// 记录 x11 请求，并回开一条 x11 通道把数据推给客户端（它应桥到本地 X）。
-    async fn x11_request(
-        &mut self,
-        channel: ChannelId,
-        _single_connection: bool,
-        x11_auth_protocol: &str,
-        _x11_auth_cookie: &str,
-        x11_screen_number: u32,
-        session: &mut server::Session,
-    ) -> Result<(), Self::Error> {
-        let _ = session.channel_success(channel);
-        self.x11_requests
-            .lock()
-            .unwrap()
-            .push((x11_auth_protocol.to_string(), x11_screen_number));
-        let id = session.channel_open_x11("127.0.0.1", 6000)?;
-        // 通道尚未 confirmed，russh 不允许立刻 data()；等客户端先发再回推
-        self.push_back.lock().unwrap().insert(id, b"XDATA".to_vec());
-        Ok(())
-    }
-
-    /// 记录 agent 转发请求，并回开 agent 通道推数据。
-    async fn agent_request(
-        &mut self,
-        channel: ChannelId,
-        session: &mut server::Session,
-    ) -> Result<bool, Self::Error> {
-        let _ = session.channel_success(channel);
-        *self.agent_requests.lock().unwrap() += 1;
-        let id = session.channel_open_agent()?;
-        self.push_back.lock().unwrap().insert(id, b"AGENTDATA".to_vec());
-        Ok(true)
-    }
-
     /// -R：在服务器侧监听，等 data() 被调用时把新连接回开成 forwarded-tcpip 通道。
     async fn tcpip_forward(
         &mut self,
@@ -248,21 +208,6 @@ impl server::Handler for TestServer {
             }
         }
         {
-            // x11 / agent 通道：客户端先发的数据原样回推（真机里由本地 X/agent 发起）
-            let payload = self.push_back.lock().unwrap().remove(&channel);
-            if let Some(payload) = payload {
-                session.data(channel, payload)?;
-                return Ok(());
-            }
-        }
-        if data.starts_with(b"ping") {
-            // 触发一次服务器主动推送：此时 x11/agent 通道早已 confirmed
-            let items: Vec<(ChannelId, Vec<u8>)> = self.push_back.lock().unwrap().drain().collect();
-            for (id, payload) in items {
-                let _ = session.data(id, payload);
-            }
-        }
-        {
             // direct-tcpip 通道：写给目标 TCP，再把回包送回该通道
             let mut guard = self.bridge.lock().unwrap();
             if let Some(sock) = guard.get_mut(&channel) {
@@ -289,8 +234,6 @@ pub(crate) struct TestServerHandle {
     pub(crate) port: u16,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
-    pub(crate) x11_requests: Arc<Mutex<Vec<(String, u32)>>>,
-    pub(crate) agent_requests: Arc<Mutex<usize>>,
     pub(crate) auths: Arc<Mutex<usize>>,
     pub(crate) channels: Arc<Mutex<usize>>,
 }
@@ -310,13 +253,7 @@ pub(crate) fn start_server(seen: Arc<Mutex<Vec<u8>>>) -> TestServerHandle {
     let listeners: Arc<Mutex<Vec<(String, u32, std::net::TcpListener)>>> = Arc::new(Mutex::new(Vec::new()));
     let auths: Arc<Mutex<usize>> = Arc::new(Mutex::new(0));
     let channels: Arc<Mutex<usize>> = Arc::new(Mutex::new(0));
-    let x11_requests: Arc<Mutex<Vec<(String, u32)>>> = Arc::new(Mutex::new(Vec::new()));
-    let agent_requests: Arc<Mutex<usize>> = Arc::new(Mutex::new(0));
-    let (x11_srv, agent_srv) = (x11_requests.clone(), agent_requests.clone());
     let (auths_srv, channels_srv) = (auths.clone(), channels.clone());
-    let push_back: Arc<Mutex<std::collections::HashMap<ChannelId, Vec<u8>>>> =
-        Arc::new(Mutex::new(std::collections::HashMap::new()));
-    let push_srv = push_back.clone();
     let (port_tx, port_rx) = std::sync::mpsc::channel::<u16>();
     let stop = Arc::new(AtomicBool::new(false));
     let stop_srv = stop.clone();
@@ -335,11 +272,8 @@ pub(crate) fn start_server(seen: Arc<Mutex<Vec<u8>>>) -> TestServerHandle {
                 seen,
                 bridge,
                 listeners,
-                x11_requests: x11_srv,
-                agent_requests: agent_srv,
                 auths: auths_srv,
                 channels: channels_srv,
-                push_back: push_srv,
             };
             let running = srv.run_on_socket(config, &listener);
             let handle = running.handle();
@@ -362,8 +296,6 @@ pub(crate) fn start_server(seen: Arc<Mutex<Vec<u8>>>) -> TestServerHandle {
         port,
         stop,
         thread: Some(thread),
-        x11_requests,
-        agent_requests,
         auths,
         channels,
     }
@@ -407,21 +339,14 @@ fn password_auth_shell_and_echo() {
         cols: 80,
         rows: 24,
         settings: settings_for(&known),
-        skip_banner: false,
-        x11: false,
         reuse_session: false,
         socks_proxy_host: String::new(),
         socks_proxy_port: 0,
         http_proxy_host: String::new(),
         http_proxy_port: 0,
-        agent: false,
-        x11_display: String::new(),
-        agent_path: String::new(),
-        proxy_command: String::new(),
         jump_host: String::new(),
         forwarded_ports: Vec::new(),
         startup_bytes: Vec::new(),
-        algorithms: Default::default(),
         timing: crate::config::effective_timing(&crate::config::Session::new("h", 22, "u"), &settings_for(&known)),
         interactive: false,
         jump: None,
@@ -485,21 +410,14 @@ fn publickey_auth_shell() {
         cols: 100,
         rows: 30,
         settings: settings_for(&known),
-        skip_banner: false,
-        x11: false,
         reuse_session: false,
         socks_proxy_host: String::new(),
         socks_proxy_port: 0,
         http_proxy_host: String::new(),
         http_proxy_port: 0,
-        agent: false,
-        x11_display: String::new(),
-        agent_path: String::new(),
-        proxy_command: String::new(),
         jump_host: String::new(),
         forwarded_ports: Vec::new(),
         startup_bytes: Vec::new(),
-        algorithms: Default::default(),
         timing: crate::config::effective_timing(&crate::config::Session::new("h", 22, "u"), &settings_for(&known)),
         interactive: false,
         jump: None,
@@ -555,21 +473,14 @@ fn startup_command_goes_to_the_shell() {
         cols: 80,
         rows: 24,
         settings: settings_for(&known),
-        skip_banner: false,
-        x11: false,
         reuse_session: false,
         socks_proxy_host: String::new(),
         socks_proxy_port: 0,
         http_proxy_host: String::new(),
         http_proxy_port: 0,
-        agent: false,
-        x11_display: String::new(),
-        agent_path: String::new(),
-        proxy_command: String::new(),
         jump_host: String::new(),
         forwarded_ports: Vec::new(),
         startup_bytes: Vec::new(),
-        algorithms: Default::default(),
         timing: crate::config::effective_timing(&crate::config::Session::new("h", 22, "u"), &settings_for(&known)),
         interactive: false,
         jump: None,
@@ -630,21 +541,14 @@ fn wrong_password_fails_cleanly() {
         cols: 80,
         rows: 24,
         settings: settings_for(&known),
-        skip_banner: false,
-        x11: false,
         reuse_session: false,
         socks_proxy_host: String::new(),
         socks_proxy_port: 0,
         http_proxy_host: String::new(),
         http_proxy_port: 0,
-        agent: false,
-        x11_display: String::new(),
-        agent_path: String::new(),
-        proxy_command: String::new(),
         jump_host: String::new(),
         forwarded_ports: Vec::new(),
         startup_bytes: Vec::new(),
-        algorithms: Default::default(),
         timing: crate::config::effective_timing(&crate::config::Session::new("h", 22, "u"), &settings_for(&known)),
         interactive: false,
         jump: None,
@@ -769,21 +673,14 @@ fn falls_back_to_next_private_key() {
         cols: 80,
         rows: 24,
         settings: settings_for(&known),
-        skip_banner: false,
-        x11: false,
         reuse_session: false,
         socks_proxy_host: String::new(),
         socks_proxy_port: 0,
         http_proxy_host: String::new(),
         http_proxy_port: 0,
-        agent: false,
-        x11_display: String::new(),
-        agent_path: String::new(),
-        proxy_command: String::new(),
         jump_host: String::new(),
         forwarded_ports: Vec::new(),
         startup_bytes: Vec::new(),
-        algorithms: Default::default(),
         timing: crate::config::effective_timing(&crate::config::Session::new("h", 22, "u"), &settings_for(&known)),
         interactive: false,
         jump: None,
@@ -808,217 +705,6 @@ fn falls_back_to_next_private_key() {
     drop(control);
     drop(server);
     assert!(connected, "第一个私钥坏了也应换第二个连上，输出：{:?}", String::from_utf8_lossy(&out));
-}
-
-/// 算法偏好只做“提前”，绝不删掉其它算法，不认识的名字直接忽略。
-#[test]
-fn algorithm_prefs_reorder_without_dropping_anything() {
-    use crate::config::AlgorithmPrefs;
-    use crate::ssh::apply_algorithm_prefs;
-    let base = russh::Preferred::default();
-    let n_cipher = base.cipher.len();
-    let n_kex = base.kex.len();
-
-    let same = apply_algorithm_prefs(&base, &AlgorithmPrefs::default());
-    assert_eq!(same.cipher.len(), n_cipher);
-    assert_eq!(same.kex.len(), n_kex);
-
-    let prefs = AlgorithmPrefs {
-        cipher: vec!["chacha20-poly1305@openssh.com".to_string()],
-        ..Default::default()
-    };
-    let out = apply_algorithm_prefs(&base, &prefs);
-    // Tabby 的勾选语义：填了就是“只用这些”
-    assert_eq!(out.cipher.len(), 1, "非空列表应只保留选中的算法");
-    assert_eq!(out.cipher[0].as_ref(), "chacha20-poly1305@openssh.com");
-    assert_eq!(out.kex.len(), n_kex, "没填的类别保持默认");
-
-    let two = AlgorithmPrefs {
-        cipher: vec![
-            "chacha20-poly1305@openssh.com".to_string(),
-            "aes256-gcm@openssh.com".to_string(),
-            "chacha20-poly1305@openssh.com".to_string(),
-        ],
-        ..Default::default()
-    };
-    let out = apply_algorithm_prefs(&base, &two);
-    assert_eq!(out.cipher.len(), 2, "重复名字不应出现两次");
-
-    let bogus = AlgorithmPrefs {
-        cipher: vec!["not-a-cipher".to_string()],
-        kex: vec!["".to_string(), "   ".to_string()],
-        ..Default::default()
-    };
-    let out = apply_algorithm_prefs(&base, &bogus);
-    // 全是笔误时退回默认，而不是把算法清空导致连不上
-    assert_eq!(out.cipher.len(), n_cipher);
-    assert_eq!(out.cipher[0].as_ref(), base.cipher[0].as_ref());
-
-    let hk = AlgorithmPrefs {
-        host_key: vec!["ssh-ed25519".to_string()],
-        ..Default::default()
-    };
-    let out = apply_algorithm_prefs(&base, &hk);
-    assert_eq!(out.key[0].to_string(), "ssh-ed25519");
-    assert_eq!(out.key.len(), 1, "主机密钥也只保留选中的");
-}
-
-/// 真实连接：指定主机密钥算法要能连上；全是无效算法名也必须退回默认并连上。
-#[test]
-fn algorithm_prefs_are_actually_used_on_connect() {
-    use crate::config::{AlgorithmPrefs, Session};
-    use crate::ssh::{spawn, ConnState, ConnectParams, EventReceiver, SshEvent};
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let server = start_server(seen);
-    let known = temp("algo-known_hosts");
-    let _ = std::fs::remove_file(&known);
-
-    let cases = [
-        (
-            "指定 ssh-ed25519",
-            AlgorithmPrefs {
-                host_key: vec!["ssh-ed25519".into()],
-                ..Default::default()
-            },
-        ),
-        (
-            "全是无效名字",
-            AlgorithmPrefs {
-                cipher: vec!["bogus-cipher".into()],
-                kex: vec!["bogus-kex".into()],
-                ..Default::default()
-            },
-        ),
-    ];
-    for (label, prefs) in cases {
-        let (tx, rx) = EventReceiver::new();
-        let settings = settings_for(&known);
-        let control = spawn(ConnectParams {
-            host: "127.0.0.1".into(),
-            port: server.port,
-            user: "tester".into(),
-            password: Some("secret".into()),
-            private_keys: Vec::new(),
-            auth: crate::config::AuthMethod::Auto,
-            key_passphrase: None,
-            command: None,
-            cols: 80,
-            rows: 24,
-            settings: settings.clone(),
-            skip_banner: false,
-        x11: false,
-        reuse_session: false,
-        socks_proxy_host: String::new(),
-        socks_proxy_port: 0,
-        http_proxy_host: String::new(),
-        http_proxy_port: 0,
-        agent: false,
-        x11_display: String::new(),
-        agent_path: String::new(),
-        proxy_command: String::new(),
-        jump_host: String::new(),
-        forwarded_ports: Vec::new(),
-            startup_bytes: Vec::new(),
-            algorithms: prefs,
-            timing: crate::config::effective_timing(&Session::new("h", 22, "u"), &settings),
-            interactive: false,
-            remote: Default::default(),
-            jump: None,
-        }, tx);
-        let mut connected = false;
-        let start = std::time::Instant::now();
-        while start.elapsed() < Duration::from_secs(25) {
-            let mut sink = Vec::new();
-            let mut more = false;
-            for ev in rx.poll(&mut sink, 1 << 20, &mut more) {
-                if matches!(ev, SshEvent::State(ConnState::Connected)) {
-                    connected = true;
-                }
-            }
-            if connected {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        drop(control);
-        assert!(connected, "{label} 时连接失败");
-    }
-    drop(server);
-}
-
-/// 偏好真的生效的反证：只允许一个本服务器没有的主机密钥算法，握手必须失败。
-#[test]
-fn restricting_to_unsupported_host_key_algorithm_fails_connect() {
-    use crate::config::{AlgorithmPrefs, Session};
-    use crate::ssh::{spawn, ConnState, ConnectParams, EventReceiver, SshEvent};
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let server = start_server(seen);
-    let known = temp("algo-strict-known_hosts");
-    let _ = std::fs::remove_file(&known);
-
-    let (tx, rx) = EventReceiver::new();
-    let settings = settings_for(&known);
-    let control = spawn(ConnectParams {
-        host: "127.0.0.1".into(),
-        port: server.port,
-        user: "tester".into(),
-        password: Some("secret".into()),
-        private_keys: Vec::new(),
-        auth: crate::config::AuthMethod::Auto,
-        key_passphrase: None,
-        command: None,
-        cols: 80,
-        rows: 24,
-        settings: settings.clone(),
-        skip_banner: false,
-        x11: false,
-        reuse_session: false,
-        socks_proxy_host: String::new(),
-        socks_proxy_port: 0,
-        http_proxy_host: String::new(),
-        http_proxy_port: 0,
-        agent: false,
-        x11_display: String::new(),
-        agent_path: String::new(),
-        proxy_command: String::new(),
-        jump_host: String::new(),
-        forwarded_ports: Vec::new(),
-        startup_bytes: Vec::new(),
-        // 测试服务器只有 ed25519
-        algorithms: AlgorithmPrefs {
-            host_key: vec!["rsa-sha2-512".into()],
-            ..Default::default()
-        },
-        timing: crate::config::effective_timing(&Session::new("h", 22, "u"), &settings),
-        interactive: false,
-        jump: None,
-        remote: Default::default(),
-    }, tx);
-
-    let mut outcome: Option<String> = None;
-    let start = std::time::Instant::now();
-    while start.elapsed() < Duration::from_secs(20) {
-        let mut sink = Vec::new();
-        let mut more = false;
-        for ev in rx.poll(&mut sink, 1 << 20, &mut more) {
-            match ev {
-                SshEvent::State(ConnState::Connected) => outcome = Some("connected".into()),
-                SshEvent::State(ConnState::Failed(e)) => outcome = Some(format!("failed:{e}")),
-                _ => {}
-            }
-        }
-        if outcome.is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    drop(control);
-    drop(server);
-    let o = outcome.unwrap_or_else(|| "timeout".into());
-    assert!(
-        !o.starts_with("connected"),
-        "把主机密钥算法限制成服务器没有的一种，应该连不上，实际 {o}"
-    );
 }
 
 /// -L 本地转发端到端：把本地端口经 SSH 通道接到目标回显服务。
@@ -1067,19 +753,12 @@ fn local_port_forwarding_end_to_end() {
         cols: 80,
         rows: 24,
         settings: settings.clone(),
-        algorithms: Default::default(),
-        skip_banner: false,
-        x11: false,
         reuse_session: false,
         socks_proxy_host: String::new(),
         socks_proxy_port: 0,
         http_proxy_host: String::new(),
         http_proxy_port: 0,
-        agent: false,
-        x11_display: String::new(),
-        agent_path: String::new(),
         startup_bytes: Vec::new(),
-        proxy_command: String::new(),
         jump_host: String::new(),
         forwarded_ports: vec![crate::config::parse_forwarded(&spec).expect("转发串应有效")],
         timing: crate::config::effective_timing(&crate::config::Session::new("h", 22, "u"), &settings),
@@ -1156,19 +835,12 @@ fn forwarding_to_unreachable_target_does_not_kill_session() {
         cols: 80,
         rows: 24,
         settings: settings.clone(),
-        algorithms: Default::default(),
-        skip_banner: false,
-        x11: false,
         reuse_session: false,
         socks_proxy_host: String::new(),
         socks_proxy_port: 0,
         http_proxy_host: String::new(),
         http_proxy_port: 0,
-        agent: false,
-        x11_display: String::new(),
-        agent_path: String::new(),
         startup_bytes: Vec::new(),
-        proxy_command: String::new(),
         jump_host: String::new(),
         forwarded_ports: vec![crate::config::parse_forwarded(&spec).unwrap()],
         timing: crate::config::effective_timing(&crate::config::Session::new("h", 22, "u"), &settings),
@@ -1290,19 +962,12 @@ fn dynamic_socks_forwarding_end_to_end() {
         cols: 80,
         rows: 24,
         settings: settings.clone(),
-        algorithms: Default::default(),
-        skip_banner: false,
-        x11: false,
         reuse_session: false,
         socks_proxy_host: String::new(),
         socks_proxy_port: 0,
         http_proxy_host: String::new(),
         http_proxy_port: 0,
-        agent: false,
-        x11_display: String::new(),
-        agent_path: String::new(),
         startup_bytes: Vec::new(),
-        proxy_command: String::new(),
         jump_host: String::new(),
         forwarded_ports: vec![crate::config::parse_forwarded(&spec).unwrap()],
         timing: crate::config::effective_timing(&crate::config::Session::new("h", 22, "u"), &settings),
@@ -1391,19 +1056,12 @@ fn socks_rejects_unreachable_target() {
         cols: 80,
         rows: 24,
         settings: settings.clone(),
-        algorithms: Default::default(),
-        skip_banner: false,
-        x11: false,
         reuse_session: false,
         socks_proxy_host: String::new(),
         socks_proxy_port: 0,
         http_proxy_host: String::new(),
         http_proxy_port: 0,
-        agent: false,
-        x11_display: String::new(),
-        agent_path: String::new(),
         startup_bytes: Vec::new(),
-        proxy_command: String::new(),
         jump_host: String::new(),
         forwarded_ports: vec![crate::config::parse_forwarded(&spec).unwrap()],
         timing: crate::config::effective_timing(&crate::config::Session::new("h", 22, "u"), &settings),
@@ -1477,19 +1135,12 @@ fn jump_host_connects_through_second_server() {
         cols: 80,
         rows: 24,
         settings: settings.clone(),
-        algorithms: Default::default(),
-        skip_banner: false,
-        x11: false,
         reuse_session: false,
         socks_proxy_host: String::new(),
         socks_proxy_port: 0,
         http_proxy_host: String::new(),
         http_proxy_port: 0,
-        agent: false,
-        x11_display: String::new(),
-        agent_path: String::new(),
         startup_bytes: Vec::new(),
-        proxy_command: String::new(),
         jump_host: String::new(),
         forwarded_ports: Vec::new(),
         timing: crate::config::effective_timing(&crate::config::Session::new("h", 22, "u"), &settings),
@@ -1553,19 +1204,12 @@ fn unreachable_jump_host_reports_jump_failure() {
         cols: 80,
         rows: 24,
         settings: settings.clone(),
-        algorithms: Default::default(),
-        skip_banner: false,
-        x11: false,
         reuse_session: false,
         socks_proxy_host: String::new(),
         socks_proxy_port: 0,
         http_proxy_host: String::new(),
         http_proxy_port: 0,
-        agent: false,
-        x11_display: String::new(),
-        agent_path: String::new(),
         startup_bytes: Vec::new(),
-        proxy_command: String::new(),
         jump_host: String::new(),
         forwarded_ports: Vec::new(),
         timing: crate::config::effective_timing(&crate::config::Session::new("h", 22, "u"), &settings),
@@ -1646,19 +1290,12 @@ fn remote_port_forwarding_end_to_end() {
         cols: 80,
         rows: 24,
         settings: settings.clone(),
-        algorithms: Default::default(),
-        skip_banner: false,
-        x11: false,
         reuse_session: false,
         socks_proxy_host: String::new(),
         socks_proxy_port: 0,
         http_proxy_host: String::new(),
         http_proxy_port: 0,
-        agent: false,
-        x11_display: String::new(),
-        agent_path: String::new(),
         startup_bytes: Vec::new(),
-        proxy_command: String::new(),
         jump_host: String::new(),
         forwarded_ports: vec![crate::config::parse_forwarded(&spec).expect("R 串应有效")],
         timing: crate::config::effective_timing(&Session::new("h", 22, "u"), &settings),
@@ -1721,64 +1358,7 @@ fn remote_key_format_is_stable() {
 
 /// 假本地服务（充当 X server / ssh-agent）：接受连接后先写一个请求包，
 /// 再把收到的数据记录下来（真实 X 客户端与 agent 客户端都是先发后收）。
-fn fake_local_endpoint() -> (
-    u16,
-    Arc<Mutex<Vec<u8>>>,
-    std::sync::mpsc::Receiver<()>,
-    Arc<std::sync::atomic::AtomicUsize>,
-) {
-    use std::io::{Read, Write};
-    // DISPLAY 里端口 <6000 会被换算成 6000+端口（X11 规则），所以这里要拿一个 >=6000 的临时端口，
-    // 否则测的就不是真正在监听的那个端点。
-    let mut listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut port = listener.local_addr().unwrap().port();
-    let mut tries = 0;
-    while port < 6000 && tries < 20 {
-        listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        port = listener.local_addr().unwrap().port();
-        tries += 1;
-    }
-    if port < 6000 {
-        let mut ok = None;
-        for cand in 26000u16..26060 {
-            if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", cand)) {
-                ok = Some((l, cand));
-                break;
-            }
-        }
-        let (l, c) = ok.expect("应能绑定一个 >=6000 的端口");
-        listener = l;
-        port = c;
-    }
-    assert!(port >= 6000, "本地端点端口必须落在 X11 的字面区间，实际 {port}");
-    let got: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-    let got2 = got.clone();
-    let accepts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let accepts2 = accepts.clone();
-    let (tx, rx) = std::sync::mpsc::channel::<()>();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().take(4) {
-            let mut sock = match stream {
-                Ok(s) => s,
-                Err(_) => return,
-            };
-            accepts2.fetch_add(1, Ordering::SeqCst);
-            sock.set_read_timeout(Some(Duration::from_secs(12))).ok();
-            if sock.write_all(b"HELLO").is_err() {
-                continue;
-            }
-            let mut buf = [0u8; 64];
-            match sock.read(&mut buf) {
-                Ok(n) if n > 0 => {
-                    got2.lock().unwrap().extend_from_slice(&buf[..n]);
-                    let _ = tx.send(());
-                }
-                _ => {}
-            }
-        }
-    });
-    (port, got, rx, accepts)
-}
+
 
 pub(crate) fn base_params(port: u16, settings: &crate::config::SshSettings) -> ConnectParams {
     use crate::config::{AuthMethod, Session};
@@ -1794,19 +1374,12 @@ pub(crate) fn base_params(port: u16, settings: &crate::config::SshSettings) -> C
         cols: 80,
         rows: 24,
         settings: settings.clone(),
-        algorithms: Default::default(),
-        skip_banner: false,
-        x11: false,
         reuse_session: false,
         socks_proxy_host: String::new(),
         socks_proxy_port: 0,
         http_proxy_host: String::new(),
         http_proxy_port: 0,
-        agent: false,
-        x11_display: String::new(),
-        agent_path: String::new(),
         startup_bytes: Vec::new(),
-        proxy_command: String::new(),
         jump_host: String::new(),
         forwarded_ports: Vec::new(),
         timing: crate::config::effective_timing(&Session::new("h", 22, "u"), settings),
@@ -1844,155 +1417,6 @@ fn wait_connected(rx: &EventReceiver) -> bool {
         std::thread::sleep(Duration::from_millis(20));
     }
     false
-}
-
-/// x11 转发端到端：客户端发出 x11 请求，服务器回开的通道应桥到本地 DISPLAY 端点。
-#[test]
-fn x11_forwarding_bridges_to_local_display() {
-    let (xport, got, arrived, accepts) = fake_local_endpoint();
-    let server = start_server(Arc::new(Mutex::new(Vec::new())));
-    let known = temp("x11-known_hosts");
-    let _ = std::fs::remove_file(&known);
-    let settings = settings_for(&known);
-
-    let (tx, rx) = EventReceiver::new();
-    let mut params = base_params(server.port, &settings);
-    params.x11 = true;
-    // DISPLAY 里端口 >=6000 按字面端口处理，这里用真实临时端口
-    params.x11_display = format!("127.0.0.1:{xport}");
-    let control = spawn(params, tx);
-
-    assert!(wait_connected(&rx), "x11：主连接应先建立");
-    assert!(
-        wait_until(15, || accepts.load(Ordering::SeqCst) >= 1),
-        "客户端应已连接本地 DISPLAY 端点"
-    );
-    assert!(wait_until(15, || !server.x11_requests.lock().unwrap().is_empty()), "服务器应收到 x11 请求");
-    control.send_bytes(b"ping
-");
-    assert!(
-        arrived.recv_timeout(Duration::from_secs(15)).is_ok(),
-        "本地 X 端点应收到服务器经 x11 通道推来的数据"
-    );
-    let bytes = got.lock().unwrap().clone();
-    assert_eq!(
-        String::from_utf8_lossy(&bytes),
-        "XDATA",
-        "x11 桥接内容不对：{:?}",
-        String::from_utf8_lossy(&bytes)
-    );
-    let seen = server.x11_requests.lock().unwrap().clone();
-    assert_eq!(
-        seen,
-        vec![("MIT-MAGIC-COOKIE-1".to_string(), 0u32)],
-        "客户端应请求 MIT-MAGIC-COOKIE-1 / 0 号屏幕"
-    );
-    drop(control);
-    drop(server);
-}
-
-/// 反证：不开 x11 时服务器不应收到 x11 请求。
-#[test]
-fn x11_not_requested_when_disabled() {
-    let server = start_server(Arc::new(Mutex::new(Vec::new())));
-    let known = temp("x11off-known_hosts");
-    let _ = std::fs::remove_file(&known);
-    let settings = settings_for(&known);
-
-    let (tx, rx) = EventReceiver::new();
-    let params = base_params(server.port, &settings);
-    let control = spawn(params, tx);
-    assert!(wait_connected(&rx), "对照组主连接应建立");
-    std::thread::sleep(Duration::from_millis(800));
-    assert!(server.x11_requests.lock().unwrap().is_empty(), "关闭 x11 时不应有 x11 请求");
-    drop(control);
-    drop(server);
-}
-
-/// agent 转发端到端：客户端发出 auth-agent-req，服务器回开的通道应桥到本地 agent 端点。
-#[test]
-fn agent_forwarding_bridges_to_local_agent() {
-    let (aport, got, arrived, accepts) = fake_local_endpoint();
-    let server = start_server(Arc::new(Mutex::new(Vec::new())));
-    let known = temp("agent-known_hosts");
-    let _ = std::fs::remove_file(&known);
-    let settings = settings_for(&known);
-
-    let (tx, rx) = EventReceiver::new();
-    let mut params = base_params(server.port, &settings);
-    params.agent = true;
-    // 测试用 TCP 端点代替 agent 套接字/管道（桥接代码路径一致）
-    params.agent_path = format!("127.0.0.1:{aport}");
-    let control = spawn(params, tx);
-
-    assert!(wait_connected(&rx), "agent：主连接应先建立");
-    assert!(
-        wait_until(15, || accepts.load(Ordering::SeqCst) >= 1),
-        "客户端应已连接本地 agent 端点"
-    );
-    assert!(wait_until(15, || *server.agent_requests.lock().unwrap() >= 1), "服务器应收到 agent 请求");
-    control.send_bytes(b"ping
-");
-    assert!(arrived.recv_timeout(Duration::from_secs(15)).is_ok(), "本地 agent 端点应收到数据");
-    let bytes = got.lock().unwrap().clone();
-    assert_eq!(String::from_utf8_lossy(&bytes), "AGENTDATA", "agent 桥接内容不对");
-    assert_eq!(*server.agent_requests.lock().unwrap(), 1, "客户端应请求 agent 转发");
-    drop(control);
-    drop(server);
-}
-
-/// 反证：不开 agent 时不应有请求；端点不可用时主会话仍存活。
-#[test]
-fn agent_disabled_and_missing_agent_are_handled() {
-    let server = start_server(Arc::new(Mutex::new(Vec::new())));
-    let known = temp("agentoff-known_hosts");
-    let _ = std::fs::remove_file(&known);
-    let settings = settings_for(&known);
-
-    let (tx, rx) = EventReceiver::new();
-    let params = base_params(server.port, &settings);
-    let control = spawn(params, tx);
-    assert!(wait_connected(&rx));
-    std::thread::sleep(Duration::from_millis(800));
-    assert_eq!(*server.agent_requests.lock().unwrap(), 0, "关闭 agent 时不应有请求");
-    drop(control);
-    drop(server);
-
-    let server2 = start_server(Arc::new(Mutex::new(Vec::new())));
-    let (tx2, rx2) = EventReceiver::new();
-    let mut p2 = base_params(server2.port, &settings);
-    p2.agent = true;
-    p2.agent_path = "127.0.0.1:1".into();
-    let control2 = spawn(p2, tx2);
-    assert!(wait_connected(&rx2), "agent 端点缺失不应阻止主连接建立");
-    control2.send_bytes(b"echo\n");
-    std::thread::sleep(Duration::from_millis(400));
-    let mut alive = true;
-    let mut sink = Vec::new();
-    let mut more = false;
-    for ev in rx2.poll(&mut sink, 1 << 20, &mut more) {
-        if matches!(ev, SshEvent::Closed(_) | SshEvent::State(ConnState::Failed(_))) {
-            alive = false;
-        }
-    }
-    drop(control2);
-    drop(server2);
-    assert!(alive, "失败的 agent 通道不应关闭主会话");
-}
-
-#[test]
-fn x11_display_and_agent_endpoint_parsing() {
-    use crate::config::{agent_endpoint, x11_socket_addr as x};
-    assert_eq!(x(":0"), Some(("127.0.0.1".to_string(), 6000)));
-    assert_eq!(x("localhost:1"), Some(("localhost".to_string(), 6001)));
-    assert_eq!(x("10.0.0.1:6010"), Some(("10.0.0.1".to_string(), 6010)));
-    assert_eq!(x(""), Some(("localhost".to_string(), 6000)));
-    assert_eq!(x("nodisplay"), None);
-    assert_eq!(x("host:notanumber"), None);
-    assert_eq!(
-        agent_endpoint(r"\\.\pipe\custom").as_deref(),
-        Some(r"\\.\pipe\custom")
-    );
 }
 
 // ---------------------------------------------------------- 出站代理（SOCKS5 / HTTP CONNECT）
@@ -2571,8 +1995,8 @@ fn reuse_signature_separates_different_targets() {
     c.user = "other".into();
     assert_ne!(reuse_signature(&a), reuse_signature(&c), "用户不同不能算同一条连接");
     let mut d = a.clone();
-    d.proxy_command = "ssh -W %h:%p gateway".into();
-    assert_ne!(reuse_signature(&a), reuse_signature(&d), "代理不同不能算同一条连接");
+    d.jump_host = "bastion".into();
+    assert_ne!(reuse_signature(&a), reuse_signature(&d), "跳板不同不能算同一条连接");
     let mut e = a.clone();
     e.reuse_session = false;
     assert_eq!(reuse_signature(&a), reuse_signature(&e), "复用开关本身不影响签名");

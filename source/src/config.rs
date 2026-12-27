@@ -389,10 +389,6 @@ pub struct SshSettings {
     pub connect_timeout_secs: u64,
     /// 关闭已连接标签前确认（Tabby 的 ssh.warnOnClose 全局值）。
     pub warn_on_close: bool,
-    /// 本地 X server 显示（Tabby: ssh.x11Display），空 = localhost:0
-    pub x11_display: String,
-    /// 本地 agent 套接字/管道；空 = 自动探测（Tabby: ssh.agentPath / agentType）
-    pub agent_path: String,
     pub host_key_mode: HostKeyMode,
     /// false 时无条件接受主机密钥（Tabby 的 ssh.verifyHostKeys）。
     pub verify_host_keys: bool,
@@ -411,8 +407,6 @@ impl Default for SshSettings {
             nodelay: true,
             connect_timeout_secs: 15,
             warn_on_close: false,
-            x11_display: String::new(),
-            agent_path: String::new(),
             host_key_mode: HostKeyMode::Ask,
             verify_host_keys: true,
             known_hosts: String::new(),
@@ -544,10 +538,6 @@ pub struct Session {
     pub http_proxy_port: u16,
     /// 分屏布局形状（Tabby 的 splitLayoutProfiles：把一组面板存成一个配置文件）。
     pub layout: String,
-    /// 列表图标名（Tabby 的 profile.icon）。
-    pub icon: String,
-    /// 选择器排序权重，大的在前（Tabby 的 profile.weight）。
-    pub weight: i32,
     /// 模板：不出现在列表里，只用来“以此新建”继承字段（Tabby 的 profile.isTemplate）。
     pub is_template: bool,
     /// 握手等待上限（毫秒），0 = 用全局 connect_timeout_secs（Tabby: readyTimeout）。
@@ -556,26 +546,14 @@ pub struct Session {
     pub keepalive_interval_ms: u64,
     /// 连续多少个保活无响应就断开，0 = 用默认 3（Tabby: keepaliveCountMax）。
     pub keepalive_count_max: u32,
-    /// 不显示服务器发来的 banner（Tabby: options.skipBanner）。
-    pub skip_banner: bool,
     /// 登录后先 cd 到这个目录（Tabby: options.cwd）。
     pub cwd: String,
     /// 记住远端上报的当前目录（Tabby: options.rememberCwd）。
     pub remember_cwd: bool,
-    /// 登录脚本（Tabby: options.loginScripts）。
-    pub login_scripts: Vec<LoginScript>,
-    /// 通过外部命令建立隧道（Tabby: options.proxyCommand）。
-    pub proxy_command: String,
     /// 跳板机配置文件的 id 或 user@host:port（Tabby: options.jumpHost）。
     pub jump_host: String,
     /// 端口转发（Tabby: options.forwardedPorts）。
     pub forwarded_ports: Vec<ForwardedPort>,
-    /// X11 转发（Tabby: options.x11）。
-    pub x11_forwarding: bool,
-    /// SSH 代理（agent）转发（Tabby: options.agentForward）。
-    pub agent_forwarding: bool,
-    /// 算法偏好（Tabby: options.algorithms）。
-    pub algorithms: AlgorithmPrefs,
     /// 关闭这个已连接标签前要不要确认（Tabby: warnOnClose，None = 用全局）。
     pub warn_on_close: Option<bool>,
     /// 会话结束后的行为（Tabby 的 behaviorOnSessionEnd）。
@@ -771,19 +749,6 @@ fn rand_byte() -> u8 {
 
 // --------------------------------------------------------------- 配置
 
-/// 登录脚本（Tabby 的 `LoginScript{expect, send, isRegex, optional}`）。
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct LoginScript {
-    /// 要匹配的输出文本。
-    pub expect: String,
-    /// 匹配后发送的输入。
-    pub send: String,
-    pub is_regex: bool,
-    /// 允许 expect 不匹配（不匹配也不算失败）。
-    pub optional: bool,
-}
-
 /// 把路径转成可以安全塞进单引号里的 shell 参数（Tabby 用 `cd -- '<path>'`）。
 pub fn shell_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
@@ -798,37 +763,6 @@ pub fn startup_input(sess: &Session) -> Vec<u8> {
     if !sess.startup_command.trim().is_empty() {
         out.extend_from_slice(sess.startup_command.trim().as_bytes());
         out.push(b'\r');
-    }
-    out
-}
-
-/// 登录脚本匹配：返回这一批输出里应该发送的脚本内容（每个脚本只触发一次）。
-pub fn login_script_matches(scripts: &[LoginScript], fired: &mut Vec<bool>, chunk: &str) -> Vec<String> {
-    fired.resize(scripts.len(), false);
-    let mut out = Vec::new();
-    for (i, sc) in scripts.iter().enumerate() {
-        if fired[i] || sc.expect.is_empty() {
-            continue;
-        }
-        let hit = if sc.is_regex {
-            // 逐行匹配（终端输出是多行的），非法表达式按不匹配处理
-            match regex::RegexBuilder::new(&sc.expect).multi_line(true).build() {
-                Ok(re) => re.is_match(chunk),
-                Err(_) => false,
-            }
-        } else {
-            chunk.contains(&sc.expect)
-        };
-        if hit {
-            fired[i] = true;
-            if !sc.send.is_empty() {
-                let mut line = sc.send.clone();
-                if !line.ends_with('\n') {
-                    line.push('\n');
-                }
-                out.push(line);
-            }
-        }
     }
     out
 }
@@ -921,23 +855,6 @@ impl ForwardedPort {
             ),
         }
     }
-}
-
-/// Tabby 明确拒绝带 shell 元字符的 proxyCommand（`ssh.ts:399-403`），照抄。
-pub fn check_proxy_command(cmd: &str) -> Result<(), String> {
-    for bad in ["&&", "||", ";", "|", "`", "$(", ">", "<", "\n"] {
-        if cmd.contains(bad) {
-            return Err(format!("proxyCommand 不允许包含 {bad}；请只写一条可执行程序及其参数"));
-        }
-    }
-    Ok(())
-}
-
-/// proxyCommand 拆成程序 + 参数（不经过 shell）。
-pub fn split_command(cmd: &str) -> (String, Vec<String>) {
-    let mut it = cmd.split_whitespace();
-    let prog = it.next().unwrap_or_default().to_string();
-    (prog, it.map(|s| s.to_string()).collect())
 }
 
 /// 分组默认值：会话里留空的字段用这里的（Tabby 的 `ProfileGroup.defaults`）。
@@ -1053,48 +970,6 @@ pub fn apply_group_defaults(groups: &[ProfileGroup], sess: &Session) -> Session 
     out
 }
 
-/// 算法偏好（Tabby 的 `profile.options.algorithms`）。空列表 = 完全用 russh 默认顺序。
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AlgorithmPrefs {
-    pub kex: Vec<String>,
-    pub cipher: Vec<String>,
-    pub mac: Vec<String>,
-    pub host_key: Vec<String>,
-    pub compression: Vec<String>,
-}
-
-impl AlgorithmPrefs {
-    /// 表单按序号读写五个列表：0 kex、1 cipher、2 mac、3 host key、4 compression。
-    pub fn list(&self, idx: usize) -> &Vec<String> {
-        match idx {
-            0 => &self.kex,
-            1 => &self.cipher,
-            2 => &self.mac,
-            3 => &self.host_key,
-            _ => &self.compression,
-        }
-    }
-
-    pub fn set(&mut self, idx: usize, v: Vec<String>) {
-        match idx {
-            0 => self.kex = v,
-            1 => self.cipher = v,
-            2 => self.mac = v,
-            3 => self.host_key = v,
-            _ => self.compression = v,
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.kex.is_empty()
-            && self.cipher.is_empty()
-            && self.mac.is_empty()
-            && self.host_key.is_empty()
-            && self.compression.is_empty()
-    }
-}
-
 /// 解析 jumpHost：Tabby 存的是配置文件 id；这里同时兼容 `user@host:port` 直接写地址。
 pub fn resolve_jump(
     spec: &str,
@@ -1110,35 +985,6 @@ pub fn resolve_jump(
         return Some(existing.clone());
     }
     Session::parse_quick(spec, default_port, default_user)
-}
-
-/// 把 DISPLAY 记法换成本地 X server 的 TCP 地址：`:0`/`host:0` → `host:6000+screen`。
-/// 已经写成 `host:6000` 的按字面端口处理（与 OpenSSH 的两种写法一致）。
-pub fn x11_socket_addr(display: &str) -> Option<(String, u16)> {
-    let d = display.trim();
-    let d = if d.is_empty() { "localhost:0" } else { d };
-    let (host, rest) = d.split_once(':')?;
-    let host = if host.is_empty() { "127.0.0.1" } else { host };
-    let n: u16 = rest.split('.').next()?.parse().ok()?;
-    // 小于 6000 视为 display/screen 号
-    let port = if n < 6000 { 6000 + n } else { n };
-    Some((host.to_string(), port))
-}
-
-/// 本地 agent 地址：显式配置优先，其次 Windows 的 Pageant/OpenSSH 命名管道，最后 $SSH_AUTH_SOCK。
-pub fn agent_endpoint(cfg_path: &str) -> Option<String> {
-    let p = cfg_path.trim();
-    if !p.is_empty() {
-        return Some(p.to_string());
-    }
-    #[cfg(windows)]
-    {
-        return Some(r"\\.\pipe\openssh-ssh-agent".to_string());
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::var("SSH_AUTH_SOCK").ok().filter(|v| !v.trim().is_empty())
-    }
 }
 
 /// 每配置文件的连接时序：0 表示沿用全局（Tabby 的 profile → config 回退）。
@@ -1443,16 +1289,10 @@ fn demo_sessions() -> Vec<Session> {
         ready_timeout_ms: 0,
         keepalive_interval_ms: 0,
         keepalive_count_max: 0,
-        skip_banner: false,
         cwd: String::new(),
         remember_cwd: false,
-        login_scripts: Vec::new(),
-        proxy_command: String::new(),
         jump_host: String::new(),
         forwarded_ports: Vec::new(),
-        x11_forwarding: false,
-        agent_forwarding: false,
-        algorithms: AlgorithmPrefs::default(),
         warn_on_close: None,
         behavior_on_end: SessionEnd::default(),
         id: "s-welcome".into(),
@@ -1477,8 +1317,6 @@ fn demo_sessions() -> Vec<Session> {
         socks_proxy_port: 0,
         http_proxy_host: String::new(),
         http_proxy_port: 0,
-        icon: String::new(),
-        weight: 0,
         is_template: false,
     }]
 }

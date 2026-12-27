@@ -225,19 +225,6 @@ fn tab_is_sent_exactly_once_for_completion() {
 /// 否则并行跑会互相污染（一条写单行、另一条写多行，断言就会随机翻转）。
 static CLIPBOARD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// 复制是否真的发出，看 egui 的 OutputCommand::CopyText。
-fn copied_texts(ctx: &egui::Context) -> Vec<String> {
-    ctx.output(|o| {
-        o.commands
-            .iter()
-            .filter_map(|c| match c {
-                egui::OutputCommand::CopyText(t) => Some(t.clone()),
-                _ => None,
-            })
-            .collect()
-    })
-}
-
 /// 「选中即复制到剪贴板」必须真的生效。之前这段嵌在 `hover` 块里判 `drag_stopped`，
 /// 松手时指针一出终端边界就整个跳过，双击选词、三击选行也根本不复制。
 #[test]

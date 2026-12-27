@@ -778,37 +778,6 @@ fn flow_warn_on_close_confirms_then_closes() {
     assert!(app.close_confirm.is_none(), "关闭 warnOnClose 后不该再问");
 }
 
-/// proxyCommand 起不来时要给出可读错误，不能卡住界面。
-#[test]
-fn flow_bad_proxy_command_reports_readable_error() {
-    let known = temp("proxy-known_hosts");
-    let mut cfg = flow_cfg(&known, HostKeyMode::AutoAdd);
-    let mut s = Session::new("127.0.0.1", 22, "tester");
-    s.name = s.target();
-    s.proxy_command = "glass-ssh-definitely-not-a-program -W %h:%p bastion".into();
-    cfg.sessions.push(s);
-    let (ctx, mut app) = flow_app(cfg);
-    idle(&ctx, &mut app, 2);
-    app.open_session(0);
-    let tab = app.active;
-    let msg = pump_until(&ctx, &mut app, 25, |a| match a.tabs[tab].term.state {
-        ConnState::Failed(_) => Some(a.tabs[tab].term.error.clone().unwrap_or_default()),
-        _ => None,
-    })
-    .expect("proxyCommand 不可用时应进入 Failed");
-    assert!(msg.contains("proxyCommand"), "错误信息应提到 proxyCommand，实际：{msg}");
-    // 带 shell 元字符的直接拒绝
-    app.cfg.sessions[0].proxy_command = "nc host 22 && rm -rf /".into();
-    app.open_session(0);
-    let tab2 = app.active;
-    let msg2 = pump_until(&ctx, &mut app, 25, |a| match a.tabs[tab2].term.state {
-        ConnState::Failed(_) => Some(a.tabs[tab2].term.error.clone().unwrap_or_default()),
-        _ => None,
-    })
-    .expect("含 shell 元字符的 proxyCommand 应被拒绝");
-    assert!(msg2.contains("proxyCommand"), "实际：{msg2}");
-}
-
 /// 分屏端到端：一个标签里拆两刀，每块面板各自连到真实 SSH 服务器，
 /// 键盘输入按焦点只进当前面板（Tabby 的 SplitTabComponent 每面板一个终端）。
 #[test]

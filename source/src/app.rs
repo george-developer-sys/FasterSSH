@@ -361,9 +361,7 @@ pub fn selector_entries(
             || gname(&s.group).to_lowercase().contains(&q)
     };
     let mut idx: Vec<usize> = (0..sessions.len()).filter(matches).collect();
-    // Tabby 的选择器先按 weight 大的在前，再按 分组名 / 名称
     idx.sort_by_key(|i| (
-        -sessions[*i].weight,
         gname(&sessions[*i].group).to_lowercase(),
         sessions[*i].name.to_lowercase(),
     ));
@@ -1012,9 +1010,6 @@ impl GlassSshApp {
             Ok((control, rx)) => {
                 t.term.reset();
                 t.term.attach(control, rx);
-                // 登录脚本与 SSH 走同一套输出匹配逻辑，本机终端一样能用
-                t.term.login_scripts = session.login_scripts.clone();
-                t.term.scripts_fired = vec![false; session.login_scripts.len()];
                 // 「登录后自动执行命令」与起始目录：之前只在 build_params 里处理，
                 // 本机终端完全读不到，填了等于没填。
                 let boot = crate::shells::startup_input(kind, &session.cwd, &session.startup_command);
@@ -1486,20 +1481,13 @@ impl GlassSshApp {
             cols: cols as u32,
             rows: rows as u32,
             settings: self.cfg.settings.ssh.clone(),
-            algorithms: session.algorithms.clone(),
-            proxy_command: session.proxy_command.clone(),
             jump_host: session.jump_host.clone(),
             forwarded_ports: session.forwarded_ports.clone(),
-            x11: session.x11_forwarding,
         reuse_session: session.reuse_session,
         socks_proxy_host: session.socks_proxy_host.clone(),
         socks_proxy_port: session.socks_proxy_port,
         http_proxy_host: session.http_proxy_host.clone(),
         http_proxy_port: session.http_proxy_port,
-            agent: session.agent_forwarding,
-            x11_display: self.cfg.settings.ssh.x11_display.clone(),
-            agent_path: self.cfg.settings.ssh.agent_path.clone(),
-            skip_banner: session.skip_banner,
             startup_bytes: crate::config::startup_input(&session),
             timing: crate::config::effective_timing(session, &self.cfg.settings.ssh),
             interactive: true,
@@ -1530,8 +1518,6 @@ impl GlassSshApp {
         let t = &mut self.tabs[tab];
         t.term.reset();
         t.term.attach(control, rx);
-        t.term.login_scripts = session.login_scripts.clone();
-        t.term.scripts_fired = vec![false; session.login_scripts.len()];
         t.session = session;
         t.session.last_used = now_secs();
         t.preview = false;
@@ -2011,25 +1997,16 @@ impl GlassSshApp {
         let mut n = 0usize;
         n += has(&e.group);
         n += has(&e.jump_host);
-        n += has(&e.proxy_command);
         n += has(&e.socks_proxy_host);
         n += has(&e.http_proxy_host);
         n += has(&e.cwd);
         n += has(&e.startup_command);
-        n += has(&e.icon);
         n += e.private_keys.iter().filter(|k| !k.trim().is_empty()).count();
         n += self.fwd_specs.iter().filter(|f| !f.trim().is_empty()).count();
-        n += e.login_scripts.len();
-        n += e.algorithms.list(0).len()
-            + e.algorithms.list(1).len()
-            + e.algorithms.list(2).len()
-            + e.algorithms.list(3).len()
-            + e.algorithms.list(4).len();
-        n += if e.weight != 0 { 1 } else { 0 };
         n += if e.is_template { 1 } else { 0 };
         n += if e.color != 0 { 1 } else { 0 };
-        n += if e.x11_forwarding || e.agent_forwarding || !e.reuse_session { 1 } else { 0 };
-        n += if e.remember_cwd || e.skip_banner || e.disable_dynamic_title { 1 } else { 0 };
+        n += if !e.reuse_session { 1 } else { 0 };
+        n += if e.remember_cwd || e.disable_dynamic_title { 1 } else { 0 };
         n += if e.warn_on_close.is_some() { 1 } else { 0 };
         n += if e.ready_timeout_ms > 0 || e.keepalive_interval_ms > 0 || e.keepalive_count_max > 0 { 1 } else { 0 };
         n

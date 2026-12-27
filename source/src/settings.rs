@@ -332,8 +332,7 @@ impl GlassSshApp {
                 let n_btn = if sess.is_template { 4 } else { 3 };
                 let row_reserve = (skin.ui_px(ui) * 2.6 + 34.0) * n_btn as f32 + 8.0 * n_btn as f32;
                 ui.horizontal_wrapped(|ui| {
-                    // 图标名字换字形，没设置就用默认的终端图标（Tabby 的 profile.icon）
-                    let glyph = icons.by_name(&sess.icon).unwrap_or_else(|| icons.terminal());
+                    let glyph = icons.terminal();
                     let resp = chrome::nav_item(ui, Id::unique(("prof-row", i)), &glyph, &sess.display(), Some(&sub), false, None, None, row_reserve, skin);
                     let _ = resp.on_hover_text(if group.is_empty() { "未分组" } else { &group });
                     if chrome::button(ui, "编辑", &UiButton::new().ghost(), skin).clicked() {

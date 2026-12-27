@@ -95,10 +95,6 @@ pub struct ConnectParams {
     pub cols: u32,
     pub rows: u32,
     pub settings: SshSettings,
-    /// 算法偏好（Tabby: profile.options.algorithms）。
-    pub algorithms: crate::config::AlgorithmPrefs,
-    /// 外部隧道命令（Tabby: options.proxyCommand）。
-    pub proxy_command: String,
     /// 跳板机地址（Tabby: options.jumpHost）。
     pub jump_host: String,
     /// 已解析好的跳板连接参数。
@@ -108,8 +104,6 @@ pub struct ConnectParams {
     pub remote: RemoteMap,
     /// 端口转发（Tabby: options.forwardedPorts，转发引擎在下一批）。
     pub forwarded_ports: Vec<crate::config::ForwardedPort>,
-    /// X11 转发（Tabby: options.x11）。
-    pub x11: bool,
     /// 复用已有连接（Tabby: profile.reuseSession）。
     pub reuse_session: bool,
     /// 出站代理（Tabby: options.socksProxyHost / httpProxyHost）。
@@ -117,13 +111,6 @@ pub struct ConnectParams {
     pub socks_proxy_port: u16,
     pub http_proxy_host: String,
     pub http_proxy_port: u16,
-    /// agent 转发（Tabby: options.agentForward）。
-    pub agent: bool,
-    /// 本地 X 显示与 agent 端点
-    pub x11_display: String,
-    pub agent_path: String,
-    /// 不显示服务器 banner（Tabby: options.skipBanner）。
-    pub skip_banner: bool,
     /// shell 起来后要敲进去的字节（cwd + 登录后命令）。
     pub startup_bytes: Vec<u8>,
     /// 已解析好的时序（全局 + 配置文件覆盖）。
@@ -399,145 +386,6 @@ pub fn expand_env(s: &str) -> String {
     out
 }
 
-/// 把配置里的算法名套到 russh 的默认偏好上。
-///
-/// 语义对齐 Tabby 的 Ciphers 页：那是“勾选启用哪些”，所以**非空列表 = 只允许这些**（按给定顺序）；
-/// 不认识的名字忽略；如果过滤后一个都不剩（全是笔误），退回默认顺序，
-/// 免得一个拼错的算法名让配置文件彻底连不上。
-pub fn apply_algorithm_prefs(
-    defaults: &russh::Preferred,
-    prefs: &crate::config::AlgorithmPrefs,
-) -> russh::Preferred {
-    fn restrict<T: Clone + AsRef<str>>(list: &[T], want: &[String]) -> Vec<T> {
-        if want.is_empty() {
-            return list.to_vec();
-        }
-        let mut out: Vec<T> = Vec::new();
-        for name in want {
-            let n = name.trim();
-            if n.is_empty() {
-                continue;
-            }
-            if let Some(x) = list.iter().find(|x| x.as_ref() == n && !out.iter().any(|y| y.as_ref() == n)) {
-                out.push(x.clone());
-            }
-        }
-        if out.is_empty() {
-            list.to_vec()
-        } else {
-            out
-        }
-    }
-
-    fn restrict_key(list: &[russh::keys::Algorithm], want: &[String]) -> Vec<russh::keys::Algorithm> {
-        if want.is_empty() {
-            return list.to_vec();
-        }
-        let mut out: Vec<russh::keys::Algorithm> = Vec::new();
-        for name in want {
-            let n = name.trim();
-            if n.is_empty() {
-                continue;
-            }
-            if let Some(a) = list.iter().find(|a| a.to_string() == n && !out.iter().any(|y| y.to_string() == n)) {
-                out.push(a.clone());
-            }
-        }
-        if out.is_empty() {
-            list.to_vec()
-        } else {
-            out
-        }
-    }
-
-    use std::borrow::Cow;
-    if prefs.is_empty() {
-        return defaults.clone();
-    }
-    russh::Preferred {
-        kex: Cow::Owned(restrict(&defaults.kex.iter().cloned().collect::<Vec<_>>(), &prefs.kex)),
-        cipher: Cow::Owned(restrict(
-            &defaults.cipher.iter().cloned().collect::<Vec<_>>(),
-            &prefs.cipher,
-        )),
-        mac: Cow::Owned(restrict(&defaults.mac.iter().cloned().collect::<Vec<_>>(), &prefs.mac)),
-        compression: Cow::Owned(restrict(
-            &defaults.compression.iter().cloned().collect::<Vec<_>>(),
-            &prefs.compression,
-        )),
-        key: Cow::Owned(restrict_key(
-            &defaults.key.iter().cloned().collect::<Vec<_>>(),
-            &prefs.host_key,
-        )),
-        ..defaults.clone()
-    }
-}
-
-
-/// proxyCommand 用的双向流：子进程 stdout 读、stdin 写。
-/// 子进程随流一起析构（kill_on_drop），不会留孤儿进程。
-struct Duplex {
-    read: tokio::process::ChildStdout,
-    write: tokio::process::ChildStdin,
-    _child: tokio::process::Child,
-}
-
-impl tokio::io::AsyncRead for Duplex {
-    fn poll_read(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.read).poll_read(cx, buf)
-    }
-}
-
-impl tokio::io::AsyncWrite for Duplex {
-    fn poll_write(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        data: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        std::pin::Pin::new(&mut self.write).poll_write(cx, data)
-    }
-
-    fn poll_flush(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.write).poll_flush(cx)
-    }
-
-    fn poll_shutdown(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.write).poll_shutdown(cx)
-    }
-}
-
-/// 起 proxyCommand。Tabby 一样不经过 shell，并在有元字符时直接拒绝。
-async fn spawn_proxy(cmd: &str) -> Result<Duplex, String> {
-    crate::config::check_proxy_command(cmd)?;
-    let (prog, args) = crate::config::split_command(cmd);
-    if prog.is_empty() {
-        return Err("proxyCommand 为空".into());
-    }
-    let mut child = tokio::process::Command::new(&prog)
-        .args(&args)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::inherit())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("启动 proxyCommand 失败（{prog}）：{e}"))?;
-    let write = child.stdin.take().ok_or("proxyCommand 没有 stdin")?;
-    let read = child.stdout.take().ok_or("proxyCommand 没有 stdout")?;
-    Ok(Duplex { read, write, _child: child })
-}
-
-
-
 /// russh 的 Handle 不是 Clone，转发任务用 Arc<Mutex<Handle>> 共享它：
 /// 只在“打开通道”这一小段持锁，数据复制在通道自己的流上进行，不阻塞终端。
 type SharedHandle = std::sync::Arc<tokio::sync::Mutex<russh::client::Handle<SshHandler>>>;
@@ -686,36 +534,6 @@ async fn serve_socks5(
     Ok(())
 }
 
-/// 连接本地端点：命名管道（Windows agent）、Unix 套接字，或 host:port（X server）。
-async fn connect_local_endpoint(ep: &str) -> Result<BoxedStream, String> {
-    #[cfg(windows)]
-    if ep.starts_with(r"\\.\pipe\") {
-        use tokio::net::windows::named_pipe::ClientOptions;
-        let client = ClientOptions::new()
-            .open(ep)
-            .map_err(|e| format!("打开管道 {ep} 失败：{e}"))?;
-        return Ok(Box::new(client));
-    }
-    #[cfg(unix)]
-    if ep.starts_with('/') {
-        let sock = tokio::net::UnixStream::connect(ep)
-            .await
-            .map_err(|e| format!("连接套接字 {ep} 失败：{e}"))?;
-        return Ok(Box::new(sock));
-    }
-    let (host, port) = crate::config::x11_socket_addr(ep)
-        .or_else(|| {
-            let (h, p) = ep.rsplit_once(':')?;
-            let p: u16 = p.parse().ok()?;
-            Some((h.to_string(), p))
-        })
-        .ok_or_else(|| format!("无法解析本地端点 {ep}"))?;
-    let sock = tokio::net::TcpStream::connect((host.as_str(), port))
-        .await
-        .map_err(|e| format!("连接 {host}:{port} 失败：{e}"))?;
-    Ok(Box::new(sock))
-}
-
 /// 启动全部 -L 本地转发；返回绑定成功的监听地址列表。
 async fn spawn_local_forwards(shared: SharedHandle, ports: &[crate::config::ForwardedPort]) -> Vec<String> {
     use crate::config::PortForwardType;
@@ -758,12 +576,12 @@ async fn spawn_local_forwards(shared: SharedHandle, ports: &[crate::config::Forw
     bound
 }
 
-/// 读+写+Unpin+Send 的组合流（TCP / proxyCommand 子进程 / 跳板通道三种来源统一成一种）。
+/// 读+写+Unpin+Send 的组合流（TCP / 代理隧道 / 跳板通道统一成一种）。
 trait IoStream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> IoStream for T {}
 type BoxedStream = Box<dyn IoStream>;
 
-/// 建立底层传输：跳板通道 > proxyCommand > 直连 TCP。
+/// 建立底层传输：跳板通道 > SOCKS5 > HTTP > 直连 TCP。
 async fn open_transport(params: &ConnectParams, ev: &Sender<SshEvent>) -> Result<BoxedStream, String> {
     if let Some(jump) = params.jump.as_ref() {
         // Tabby 的 jumpHost：先完整连上跳板（含认证），再用 direct-tcpip 通道当传输
@@ -782,9 +600,6 @@ async fn open_transport(params: &ConnectParams, ev: &Sender<SshEvent>) -> Result
         // 跳板句柄必须活到本次会话结束
         std::mem::forget(jump_handle);
         return Ok(Box::new(channel.into_stream()));
-    }
-    if !params.proxy_command.trim().is_empty() {
-        return Ok(Box::new(spawn_proxy(&params.proxy_command).await?));
     }
     if !params.socks_proxy_host.trim().is_empty() {
         let port = if params.socks_proxy_port == 0 { 1080 } else { params.socks_proxy_port };
@@ -842,10 +657,7 @@ fn connect_and_auth(
         nodelay: params.settings.nodelay,
         window_size: 2 * 1024 * 1024,
         maximum_packet_size: 32768,
-        preferred: apply_algorithm_prefs(
-            &russh::Preferred::default(),
-            &params.algorithms,
-        ),
+        preferred: russh::Preferred::default(),
         ..Default::default()
     };
     let handler = SshHandler {
@@ -855,10 +667,7 @@ fn connect_and_auth(
         mode: params.settings.host_key_mode,
         known_hosts: known_hosts.clone(),
         verify_keys: params.settings.verify_host_keys,
-        skip_banner: params.skip_banner,
         remote: params.remote.clone(),
-        x11_display: params.x11_display.clone(),
-        agent_path: params.agent_path.clone(),
     };
 
     let timeout = Duration::from_secs(params.timing.connect_timeout_secs.max(1));
@@ -1047,22 +856,6 @@ async fn run(
     .await
     .map_err(|e| e.to_string())?;
 
-    // X11 转发：MIT-MAGIC-COOKIE-1 + 随机 cookie（Tabby 同样请求非单连接、0 号屏幕）
-    if params.x11 {
-        use std::hash::{BuildHasher, RandomState};
-        let seed = RandomState::new();
-        let a = seed.hash_one(1u64);
-        let b = seed.hash_one(2u64);
-        let cookie = format!("{a:016x}{b:016x}");
-        let _ = write
-            .request_x11(true, false, "MIT-MAGIC-COOKIE-1", cookie, 0)
-            .await;
-    }
-    // agent 转发
-    if params.agent {
-        let _ = write.agent_forward(true).await;
-    }
-
     if !params.settings.locale.is_empty() {
         // 传递 LANG，避免远端中文乱码
         let _ = write.set_env(false, "LANG", &params.settings.locale).await;
@@ -1226,12 +1019,8 @@ struct SshHandler {
     mode: HostKeyMode,
     known_hosts: PathBuf,
     verify_keys: bool,
-    skip_banner: bool,
     /// -R：远端监听地址("host:port") → 本地目标
     remote: RemoteMap,
-    /// x11/agent 转发的本地端点
-    x11_display: String,
-    agent_path: String,
 }
 
 /// -R 的映射表，连接与认证两条路径共享。
@@ -1293,72 +1082,6 @@ impl client::Handler for SshHandler {
         }
     }
 
-    /// X11：服务器回开的 x11 通道，桥到本地 X server（DISPLAY 记法换算成 TCP）。
-    /// 接受与转发都放进独立任务，处理器立刻返回，避免卡住 russh 的会话循环。
-    #[allow(clippy::too_many_arguments)]
-    async fn server_channel_open_x11(
-        &mut self,
-        channel: russh::Channel<russh::client::Msg>,
-        _originator_address: &str,
-        _originator_port: u32,
-        reply: russh::client::ChannelOpenHandle,
-        _session: &mut russh::client::Session,
-    ) -> Result<(), Self::Error> {
-        let display = if self.x11_display.trim().is_empty() {
-            "localhost:0".to_string()
-        } else {
-            self.x11_display.clone()
-        };
-        let Some((host, port)) = crate::config::x11_socket_addr(&display) else {
-            log::debug!("X11：无法从 DISPLAY {display} 换算出端点");
-            let _ = reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
-            return Ok(());
-        };
-        tokio::spawn(async move {
-            let sock = match tokio::net::TcpStream::connect((host.as_str(), port)).await {
-                Ok(s) => s,
-                Err(e) => {
-                    log::debug!("本地 X server {host}:{port} 连接失败：{e}");
-                    let _ = reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
-                    return;
-                }
-            };
-            let _ = reply.accept().await;
-            let mut a = channel.into_stream();
-            let mut b = sock;
-            let _ = tokio::io::copy_bidirectional(&mut a, &mut b).await;
-        });
-        Ok(())
-    }
-
-    /// agent 转发：服务器回开的 agent 通道，桥到本地 ssh-agent（管道/套接字）。
-    async fn server_channel_open_agent_forward(
-        &mut self,
-        channel: russh::Channel<russh::client::Msg>,
-        reply: russh::client::ChannelOpenHandle,
-        _session: &mut russh::client::Session,
-    ) -> Result<(), Self::Error> {
-        let Some(ep) = crate::config::agent_endpoint(&self.agent_path) else {
-            log::debug!("没有可用的本地 agent 端点");
-            let _ = reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
-            return Ok(());
-        };
-        tokio::spawn(async move {
-            let mut local = match connect_local_endpoint(&ep).await {
-                Ok(l) => l,
-                Err(e) => {
-                    log::debug!("本地 agent {ep} 不可用：{e}");
-                    let _ = reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
-                    return;
-                }
-            };
-            let _ = reply.accept().await;
-            let mut a = channel.into_stream();
-            let _ = tokio::io::copy_bidirectional(&mut a, &mut local).await;
-        });
-        Ok(())
-    }
-
     /// 服务器为 -R 回开的通道：连到本地目标并把两端接起来。
     #[allow(clippy::too_many_arguments)]
     async fn server_channel_open_forwarded_tcpip(
@@ -1395,9 +1118,6 @@ impl client::Handler for SshHandler {
     }
 
     async fn auth_banner(&mut self, banner: &str, _session: &mut client::Session) -> Result<(), Self::Error> {
-        if self.skip_banner {
-            return Ok(());
-        }
         let _ = self.ev.send(SshEvent::Banner(banner.to_string()));
         Ok(())
     }
@@ -1651,25 +1371,20 @@ struct AttachReq {
     shutdown: tokio::sync::mpsc::Receiver<()>,
 }
 
-/// 什么算“同一条连接”：主机端口用户 + 认证材料 + 跳板/代理 + 算法偏好。
+/// 什么算“同一条连接”：主机端口用户 + 认证材料 + 跳板 + 代理设置。
 pub fn reuse_signature(p: &ConnectParams) -> String {
     let keys: Vec<String> = p.private_keys.iter().map(|k| k.display().to_string()).collect();
     format!(
-        "{}:{}|{}|{:?}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{}",
+        "{}:{}|{}|{:?}|{}|{}|{}|{}|{}",
         p.host,
         p.port,
         p.user,
         p.auth,
         keys.join(","),
-        p.proxy_command,
         p.jump_host,
         p.settings.known_hosts,
         p.settings.nodelay,
-        p.algorithms.kex,
-        p.algorithms.cipher,
-        p.algorithms.mac,
-        p.algorithms.host_key,
-        p.x11 as u8 + p.agent as u8 * 2
+        format!("{}|{}", p.socks_proxy_host, p.http_proxy_host)
     )
 }
 

@@ -161,41 +161,13 @@ fn template_profiles_are_hidden_but_can_be_spawned() {
 }
 
 #[test]
-fn selector_orders_by_weight_then_group_then_name() {
-    let (ctx, mut app) = app_with_groups();
-    app.cfg.sessions.clear();
-    let mut low = Session::new("h1", 22, "u");
-    low.name = "aaa".into();
-    let mut mid = Session::new("h2", 22, "u");
-    mid.name = "bbb".into();
-    mid.weight = 5;
-    let mut other = Session::new("h3", 22, "u");
-    other.name = "ccc".into();
-    other.weight = 5;
-    other.group = "g-prod".into();
-    app.cfg.sessions.extend([low, mid, other]);
-    let entries = selector_entries(&app.cfg.sessions, &app.cfg.groups, "", 0);
-    let titles: Vec<&str> = entries.iter().map(|e| e.label.as_str()).collect();
-    // 权重 5 的两条排在前面，其中同权重按 分组名/名称 排序
-    let pos = |t: &str| titles.iter().position(|x| *x == t).unwrap();
-    assert!(pos("bbb") < pos("aaa"), "权重大应靠前：{titles:?}");
-    assert!(pos("ccc") < pos("aaa"), "权重大应靠前：{titles:?}");
-    assert!(pos("ccc") < pos("bbb") || pos("bbb") < pos("ccc"), "同权重按分组名再名称：{titles:?}");
-    idle(&ctx, &mut app, 1);
-}
-
-#[test]
-fn session_form_keeps_icon_weight_and_template_across_frames() {
+fn session_form_keeps_template_across_frames() {
     let (ctx, mut app) = app_with_groups();
     app.editing = Session::new("", 22, "");
     app.edit_target = None;
     app.overlay = Overlay::NewSession;
-    app.editing.icon = "server".into();
-    app.editing.weight = 7;
     app.editing.is_template = true;
     idle(&ctx, &mut app, 4);
-    assert_eq!(app.editing.icon, "server", "渲染不应重置图标");
-    assert_eq!(app.editing.weight, 7, "渲染不应重置权重");
     assert!(app.editing.is_template, "渲染不应重置模板标记");
     app.overlay = Overlay::None;
 }

@@ -143,14 +143,13 @@ fn audit_session_form_containment_and_alignment() {
         app.form_advanced = true; // 分组/私钥/算法等字段在「高级选项」内
         app.editing.private_keys.push(String::new());
         app.fwd_specs.push("L:8080:10.0.0.5:80".into());
-        app.editing.login_scripts.push(LoginScript::default());
         app.overlay = Overlay::NewSession;
         idle_size(&ctx, &mut app, sc.size, 3);
         let panel = app.form_panel.expect("表单面板矩形应被记录");
         inside(panel, screen, "表单面板", &tag);
 
         // 与“删除”按钮同行的（私钥/转发）本来就只占部分宽度，不参与对齐断言
-        let full_rows = ["group", "password", "passphrase", "cwd", "jump", "startup", "algo0"];
+        let full_rows = ["group", "password", "passphrase", "cwd", "jump", "startup"];
         let mut rows: Vec<(String, Rect)> = app
             .form_fields
             .iter()
@@ -170,10 +169,6 @@ fn audit_session_form_containment_and_alignment() {
         for (k, r) in app.form_action_rects.clone() {
             inside_x(r, panel, &format!("按钮 {k}"), &tag, screen);
         }
-        assert!(!app.icon_cell_rects.is_empty(), "[{tag}] 图标浏览器没画出来");
-        for r in app.icon_cell_rects.clone() {
-            inside_x(r, panel, "图标浏览器单元格", &tag, screen);
-        }
         for (k, r) in app.form_btn_rects.clone() {
             inside(r, panel, &format!("底部按钮 {k}"), &tag);
         }
@@ -182,12 +177,11 @@ fn audit_session_form_containment_and_alignment() {
         for w in bs.windows(2) {
             assert!(w[0].1.right() <= w[1].1.left() + 1.0, "[{tag}] 底部按钮重叠：{} {:?} / {} {:?}", w[0].0, w[0].1, w[1].0, w[1].1);
         }
-        // 信息层级：密码属于“认证”，必须排在外观/目录/算法之前
+        // 信息层级：密码属于“认证”，必须排在外观/目录/跳板之前
         let top = |k: &str| app.form_fields.iter().find(|(n, _)| n == k).map(|(_, r)| r.top());
-        let (pw, algo, cwd, icon) = (top("password"), top("algo0"), top("cwd"), top("icon"));
-        assert!(pw < algo, "[{tag}] 密码仍在算法偏好之后：password={pw:?} algo0={algo:?}");
+        let (pw, jump, cwd) = (top("password"), top("jump"), top("cwd"));
+        assert!(pw < jump, "[{tag}] 密码仍在跳板机字段之后：password={pw:?} jump={jump:?}");
         assert!(pw < cwd, "[{tag}] 密码必须排在起始目录之前：password={pw:?} cwd={cwd:?}");
-        assert!(pw < icon, "[{tag}] 密码必须排在外观/图标之前：password={pw:?} icon={icon:?}");
     }
 }
 

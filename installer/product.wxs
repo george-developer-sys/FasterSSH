@@ -38,7 +38,7 @@
     <Property Id="ARPCOMMENTS"
               Value="纯 Rust 编写的 Windows SSH 客户端：Tabby 的界面与交互，原生的启动速度与延迟。" />
     <!-- 估算安装体积（KB）。换二进制后请同步这里的值，否则控制面板显示的体积是错的。 -->
-    <Property Id="EstimatedSize" Value="11600" />
+    <Property Id="EstimatedSize" Value="11560" />
 
     <!-- 安装被中断时先询问再回滚，避免留下半装状态 -->
     <Property Id="PromptRollback" Value="1" />

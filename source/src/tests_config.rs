@@ -433,32 +433,6 @@ fn ssh_timing_and_warn_fields_round_trip_through_toml() {
 }
 
 #[test]
-fn algorithm_prefs_round_trip_and_list_accessors() {
-    use crate::config::*;
-    let mut cfg = AppConfig::default();
-    cfg.sessions.clear();
-    let mut s = Session::new("h", 22, "u");
-    s.algorithms.cipher = vec!["chacha20-poly1305@openssh.com".into(), "aes256-gcm@openssh.com".into()];
-    s.algorithms.host_key = vec!["ssh-ed25519".into()];
-    cfg.sessions.push(s);
-    let text = toml::to_string_pretty(&cfg).expect("序列化");
-    let back: AppConfig = toml::from_str(&text).expect("读回");
-    assert_eq!(
-        back.sessions[0].algorithms.cipher,
-        vec!["chacha20-poly1305@openssh.com".to_string(), "aes256-gcm@openssh.com".to_string()]
-    );
-    assert_eq!(back.sessions[0].algorithms.host_key, vec!["ssh-ed25519".to_string()]);
-    assert!(back.sessions[0].algorithms.kex.is_empty());
-    assert!(!back.sessions[0].algorithms.is_empty());
-
-    // 表单用的序号读写
-    let mut p = AlgorithmPrefs::default();
-    p.set(0, vec!["curve25519-sha256".into()]);
-    assert_eq!(p.list(0), &vec!["curve25519-sha256".to_string()]);
-    assert!(p.list(4).is_empty());
-}
-
-#[test]
 fn shell_quoting_matches_tabby_form() {
     use crate::config::shell_single_quote as q;
     assert_eq!(q("/tmp/a b"), "'/tmp/a b'");
@@ -482,29 +456,6 @@ fn startup_input_sends_cwd_then_command() {
 }
 
 #[test]
-fn login_scripts_fire_once_per_script() {
-    use crate::config::{login_script_matches as m, LoginScript};
-    let scripts = vec![
-        LoginScript { expect: "password:".into(), send: "secret".into(), ..Default::default() },
-        LoginScript { expect: r"^\$ $".into(), send: "ls".into(), is_regex: true, ..Default::default() },
-        LoginScript { expect: "never".into(), send: "x".into(), optional: true, ..Default::default() },
-    ];
-    let mut fired = Vec::new();
-    assert_eq!(m(&scripts, &mut fired, "Enter password:\r\n"), vec!["secret\n".to_string()]);
-    assert_eq!(fired.len(), 3);
-    assert!(m(&scripts, &mut fired, "password: again").is_empty(), "同一脚本不该重复触发");
-    assert_eq!(m(&scripts, &mut fired, "hello\r\n$ "), vec!["ls\n".to_string()], "正则应匹配");
-
-    let bad = vec![LoginScript { expect: "(".into(), send: "y".into(), is_regex: true, optional: true, ..Default::default() }];
-    let mut f2 = Vec::new();
-    let _ = m(&bad, &mut f2, "anything");
-
-    let nl = vec![LoginScript { expect: "A".into(), send: "b\n".into(), ..Default::default() }];
-    let mut f3 = Vec::new();
-    assert_eq!(m(&nl, &mut f3, "A"), vec!["b\n".to_string()], "自带换行就不再加");
-}
-
-#[test]
 fn new_core_fields_round_trip() {
     use crate::config::*;
     let mut cfg = AppConfig::default();
@@ -512,16 +463,12 @@ fn new_core_fields_round_trip() {
     let mut s = Session::new("h", 22, "u");
     s.cwd = "/srv".into();
     s.remember_cwd = true;
-    s.skip_banner = true;
-    s.login_scripts.push(LoginScript { expect: "yes/no".into(), send: "y".into(), ..Default::default() });
     cfg.sessions.push(s);
     let text = toml::to_string_pretty(&cfg).expect("序列化");
     let back: AppConfig = toml::from_str(&text).expect("读回");
     let b = &back.sessions[0];
     assert_eq!(b.cwd, "/srv");
-    assert!(b.remember_cwd && b.skip_banner);
-    assert_eq!(b.login_scripts.len(), 1);
-    assert_eq!(b.login_scripts[0].expect, "yes/no");
+    assert!(b.remember_cwd);
 }
 
 #[test]
@@ -623,31 +570,17 @@ fn forwarded_port_variants_and_rejects() {
 }
 
 #[test]
-fn proxy_command_rejects_shell_operators() {
-    use crate::config::{check_proxy_command as c, split_command as s};
-    assert!(c("ssh -W %h:%p bastion").is_ok());
-    for bad in ["ssh -W %h:%p b && rm -rf /", "nc host 22; ls", "nc `whoami` 22", "nc host 22 > /tmp/x"] {
-        assert!(c(bad).is_err(), "{bad} 应被拒绝（Tabby 同样拒绝 shell 元字符）");
-    }
-    let (prog, args) = s("ssh -W %h:%p bastion");
-    assert_eq!(prog, "ssh");
-    assert_eq!(args, vec!["-W", "%h:%p", "bastion"]);
-}
-
-#[test]
 fn proxy_and_forward_fields_round_trip() {
     use crate::config::*;
     let mut cfg = AppConfig::default();
     cfg.sessions.clear();
     let mut s = Session::new("h", 22, "u");
-    s.proxy_command = "ssh -W %h:%p bastion".into();
     s.jump_host = "p-jump".into();
     s.forwarded_ports.push(parse_forwarded("L:8080:10.0.0.5:80").unwrap());
     cfg.sessions.push(s);
     let text = toml::to_string_pretty(&cfg).expect("序列化");
     let back: AppConfig = toml::from_str(&text).expect("读回");
     let b = &back.sessions[0];
-    assert_eq!(b.proxy_command, "ssh -W %h:%p bastion");
     assert_eq!(b.jump_host, "p-jump");
     assert_eq!(b.forwarded_ports.len(), 1);
     assert_eq!(b.forwarded_ports[0].target_address, "10.0.0.5");

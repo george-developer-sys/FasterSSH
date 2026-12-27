@@ -282,7 +282,8 @@ sha256sum portable/.../FasterSSH.exe _vfy/PFiles64/FasterSSH/FasterSSH.exe \
 5. **有一批设置功能正常但缺「翻转后断言行为变化」的测试**：
    `cursor_shape`、`blink_ms`、`padding`、`word_chars`、`triple_click_line`、`hide_scrollbar`、
    `alt_is_meta`、`paste_on_middle_click`、`scroll_on_input`、`trim_whitespace_on_paste`、
-   `chrome.glass`、`chrome.style`、`local.default_shell`、`ssh.nodelay`、`x11_display`、`agent_path`。
+   `chrome.glass`、`chrome.style`、`local.default_shell`、`ssh.nodelay`。
+   （`x11_display`、`agent_path` 随 2026-12-27 瘦身已删除。）
 6. **`ssh.default_user` 在真正建连时被绕过**：`app.rs:1472` 的 `build_params` 在会话用户名为空时
    直接读 `USERNAME`/`USER` 环境变量（兜底 `root`），完全不看 `ssh.default_user`。
    而快速连接解析、新建表单、跳板解析那几处确实用了 `default_user` —— 所以这条设置表现为
@@ -356,3 +357,21 @@ cargo build --release # 期望 0 warning
   收口哈希链（Setup→MSI→/a 解包→portable exe）全对。
 - 未验证：真实提权安装（弹 UAC）留给人工，见交付说明；perMachine 非提权时 MSI 走
   服务端会话，进度消息不回客户端——提权子进程里才是客户端进程内会话，回调才有数据。
+
+## 14. 功能瘦身（2026-12-27，保守方案）
+
+按用户决定删除低频功能，备份点 = tag `pre-slim-backup`（提交 2e6821e）。已删：
+
+- **X11 转发**（Session.x11_forwarding、ssh.x11_display、server_channel_open_x11、x11_socket_addr）
+- **算法偏好**（AlgorithmPrefs 五列表、apply_algorithm_prefs、表单编辑器）
+- **配置文件 weight**（排序退化为 分组名/名称）与 **profile icon**（分组 icon 保留）
+- **ProxyCommand**（check_proxy_command/split_command/spawn_proxy/Duplex，传输层退化为 跳板>SOCKS5>HTTP>直连）
+- **登录脚本**（LoginScript、login_script_matches、term 接线与表单编辑器）
+- **skip_banner**（banner 始终上报）
+- **agent 转发**（Session.agent_forwarding、ssh.agent_path、server_channel_open_agent_forward、agent_endpoint、connect_local_endpoint）
+
+保留：SOCKS5/HTTP 出站代理、模板、动态转发 -D、零碎开关。
+连带：reuse_signature 不再含算法/x11/agent/proxyCommand；`CONFIG_VERSION` 保持 5
+（serde 忽略未知字段，旧配置里被删的键静默丢弃，`tests_config` 的
+`agent_forward = false` 样本行正好当容错回归）。
+测试数 316 → 303（删 13 个功能专属测试）。

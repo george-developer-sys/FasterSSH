@@ -2868,30 +2868,10 @@ impl GlassSshApp {
                     }
 
                     fsub(ui, pal, "外观");
-                    let mut draft = self.editing.icon.clone();
-                    let (ri, _) = ftext(ui, skin, "图标名", &mut draft, 200.0, true, field_h);
-                    fields.push(("icon".into(), ri));
-                    // 图标画廊单独一行：以前塞在 ui.horizontal 里，一整排圆形按钮
-                    // 会顶到面板右边缘之外被裁掉。
-                    self.icon_browser(ui, &mut draft, skin);
-                    self.editing.icon = draft;
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
-                        ui.label(WidgetText::from("选择器权重").color(pal.text_dim).size(prism::text::CAPTION));
-                        let mut wt = self.editing.weight;
-                        let slot = field_slot(ui, skin, 96.0, field_h);
-                        let wr = ui.put(slot, egui::DragValue::new(&mut wt).range(-100..=100));
-                        if wr.has_focus() {
-                            input_frame(ui, &wr, skin);
-                        }
-                        self.editing.weight = wt;
-                        fields.push(("weight".into(), slot));
-                        let mut tpl = self.editing.is_template;
-                        if fcheck(ui, &mut tpl, "作为模板（不在列表里显示）", px) {
-                            self.editing.is_template = tpl;
-                        }
-                    });
+                    let mut tpl = self.editing.is_template;
+                    if fcheck(ui, &mut tpl, "作为模板（不在列表里显示）", px) {
+                        self.editing.is_template = tpl;
+                    }
                     ui.add_space(4.0);
                     ui.label(WidgetText::from("连接标签颜色").color(pal.text_dim).size(prism::text::CAPTION));
                     ui.horizontal(|ui| {
@@ -2917,14 +2897,12 @@ impl GlassSshApp {
 
                     fsub(ui, pal, "跳板、代理与端口转发");
                     ui.label(
-                        WidgetText::from("优先级：跳板机 > ProxyCommand > SOCKS5 > HTTP > 直连")
+                        WidgetText::from("优先级：跳板机 > SOCKS5 > HTTP > 直连")
                             .color(pal.text_faint)
                             .size(prism::text::CAPTION2),
                     );
                     let (rj, _) = ftext(ui, skin, "跳板机（配置文件名 / user@host:port）", &mut self.editing.jump_host, full, true, field_h);
                     fields.push(("jump".into(), rj));
-                    let (rx, _) = ftext(ui, skin, "ProxyCommand（如 ssh -W %h:%p gateway）", &mut self.editing.proxy_command, full, true, field_h);
-                    fields.push(("proxy".into(), rx));
                     let socks_port0 = self.editing.socks_proxy_port;
                     let http_port0 = self.editing.http_proxy_port;
                     let mut socks_edit: Option<u16> = None;
@@ -3018,7 +2996,6 @@ impl GlassSshApp {
                     let (rc, _) = ftext(ui, skin, "起始目录（可选）", &mut self.editing.cwd, full, true, field_h);
                     fields.push(("cwd".into(), rc));
                     fcheck(ui, &mut self.editing.remember_cwd, "记住远端上报的当前目录", px);
-                    fcheck(ui, &mut self.editing.skip_banner, "不显示服务器 banner", px);
                     fcheck(ui, &mut self.editing.disable_dynamic_title, "始终显示配置文件名（忽略远端动态标题）", px);
                     ui.add_space(4.0);
                     ui.label(WidgetText::from("连接后自动执行（可选）").color(pal.text_dim).size(prism::text::CAPTION));
@@ -3063,11 +3040,9 @@ impl GlassSshApp {
                         }
                     });
                     ui.add_space(2.0);
-                    fcheck(ui, &mut self.editing.x11_forwarding, "X11 转发", px);
-                    fcheck(ui, &mut self.editing.agent_forwarding, "SSH agent 转发", px);
                     fcheck(ui, &mut self.editing.reuse_session, "复用已有连接（同主机只建一条 SSH 连接）", px);
 
-                    fsub(ui, pal, "连接时序、登录脚本与算法偏好");
+                    fsub(ui, pal, "连接时序");
                     ui.label(WidgetText::from("连接时序（0 = 用全局设置）").color(pal.text_dim).size(prism::text::CAPTION));
                     // 三个字段各占一行。之前是「标签 + 固定宽度输入框」并排三组塞进
                     // horizontal_wrapped，而 field_slot 用的是固定像素宽度，
@@ -3097,61 +3072,6 @@ impl GlassSshApp {
                         .on_hover_text("Tabby: keepaliveCountMax，0 = 默认 3");
                     self.editing.keepalive_count_max = kc.max(0) as u32;
                     fields.push(("keepalive_count".into(), s3));
-                    ui.add_space(8.0);
-                    ui.label(WidgetText::from("登录脚本（匹配输出后自动输入）").color(pal.text_dim).size(prism::text::CAPTION));
-                    let mut del_script: Option<usize> = None;
-                    let nsc = self.editing.login_scripts.len();
-                    for si in 0..nsc {
-                        let mut expect = self.editing.login_scripts[si].expect.clone();
-                        let mut send = self.editing.login_scripts[si].send.clone();
-                        let half = (full - 12.0) * 0.5;
-                        let (er, _) = ftext(ui, skin, "匹配", &mut expect, half, true, field_h);
-                        fields.push((format!("script{si}"), er));
-                        self.editing.login_scripts[si].expect = expect;
-                        let (sr, _) = ftext(ui, skin, "输入", &mut send, half, true, field_h);
-                        self.editing.login_scripts[si].send = send;
-                        let _ = sr;
-                        ui.horizontal(|ui| {
-                            fcheck(ui, &mut self.editing.login_scripts[si].is_regex, "正则", px);
-                            fcheck(ui, &mut self.editing.login_scripts[si].optional, "可缺省", px);
-                            let db = chrome::button(ui, "删除", &UiButton::new().ghost().height(field_h * 0.66), skin);
-                            acts.push((format!("script_del{si}"), db.rect));
-                            if db.clicked() {
-                                del_script = Some(si);
-                            }
-                        });
-                    }
-                    let ab = chrome::button(ui, "添加脚本", &UiButton::new().icon(skin.icons.add()), skin);
-                    acts.push(("script_add".into(), ab.rect));
-                    if ab.clicked() {
-                        self.editing.login_scripts.push(crate::config::LoginScript::default());
-                    }
-                    if let Some(si) = del_script {
-                        self.editing.login_scripts.remove(si);
-                    }
-                    ui.add_space(8.0);
-                    ui.label(WidgetText::from("算法偏好（逗号分隔，留空 = 默认）").color(pal.text_dim).size(prism::text::CAPTION));
-                    let split_names = |t: &str| -> Vec<String> {
-                        t.split([',', ' ', '\n'])
-                            .map(|x| x.trim().to_string())
-                            .filter(|x| !x.is_empty())
-                            .collect()
-                    };
-                    for (label, fidx) in [
-                        ("密钥交换 kex", 0usize),
-                        ("对称加密 cipher", 1),
-                        ("消息认证 mac", 2),
-                        ("主机密钥 host key", 3),
-                        ("压缩 compression", 4),
-                    ] {
-                        let cur = self.editing.algorithms.list(fidx).join(", ");
-                        let mut draft = cur;
-                        let (rr2, changed) = ftext(ui, skin, label, &mut draft, full, true, field_h);
-                        fields.push((format!("algo{fidx}"), rr2));
-                        if changed {
-                            self.editing.algorithms.set(fidx, split_names(&draft));
-                        }
-                    }
                 }
                 ui.add_space(8.0);
             });

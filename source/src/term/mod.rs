@@ -50,9 +50,6 @@ pub struct Term {
     pub connect_ms: Option<u64>,
     /// 下一次绘制时把键盘焦点交给终端（新建/切换标签时使用）。
     pub want_focus: bool,
-    /// 登录脚本（Tabby 的 loginScripts）与其触发状态。
-    pub login_scripts: Vec<crate::config::LoginScript>,
-    pub scripts_fired: Vec<bool>,
     /// 会话结束后等待“按任意键重连”（Tabby 的 offerReconnection）。
     pub reconnect_offer: bool,
     /// 上一次上报给远端的焦点状态（DECSET 1004）。
@@ -103,8 +100,6 @@ impl Term {
             connect_ms: None,
             want_focus: false,
             reconnect_offer: false,
-            login_scripts: Vec::new(),
-            scripts_fired: Vec::new(),
             focus_reported: false,
         }
     }
@@ -195,17 +190,7 @@ impl Term {
         let bytes = pending.len();
         if bytes > 0 {
             self.rx_bytes += bytes as u64;
-            let text = String::from_utf8_lossy(&pending).to_string();
             self.vt.feed(&pending);
-            // 登录脚本：匹配到 expect 就把 send 敲进去，每个脚本只触发一次
-            if !self.login_scripts.is_empty() {
-                let sends = crate::config::login_script_matches(&self.login_scripts, &mut self.scripts_fired, &text);
-                if let Some(c) = self.control.as_ref() {
-                    for line in sends {
-                        c.send_bytes(line.as_bytes());
-                    }
-                }
-            }
             self.last_activity = now;
             // 输出到达时按设置回到最新一行
             if self.vt.grid.auto_scroll && self.vt.grid.scroll_offset != 0 {

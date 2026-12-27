@@ -188,7 +188,7 @@ fn both_footer_buttons_grow_with_the_sidebar() {
     let mut news = Vec::new();
     let mut cons = Vec::new();
     for w in widths {
-        let (ctx, mut app) = app_with(w);
+        let (_ctx, app) = app_with(w);
         let get = |k: &str| app.foot_rects.iter().find(|(n, _)| n == k).map(|(_, r)| r.width());
         let (a, b) = (get("new"), get("connect"));
         let (a, b) = (a.expect("应记录新建会话按钮"), b.expect("应记录连接按钮"));
